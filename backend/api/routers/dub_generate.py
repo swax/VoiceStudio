@@ -62,6 +62,17 @@ from omnivoice.utils.voice_design import heal_design_instruct
 
 logger = logging.getLogger("omnivoice.dub")
 
+def _concise_overflow(index, segment_id, speech_samples, slot_samples, sample_rate):
+    event = {
+        "type": "error", "segment": index, "segment_id": segment_id,
+        "error_code": "dub_timing_overflow",
+        "error": "The speech does not fit its time slot. Shorten the text or adjust the timing.",
+        "speech_s": round(speech_samples / sample_rate, 4),
+        "room_s": round(slot_samples / sample_rate, 4),
+    }
+    return f"data: {json.dumps(event)}\n\n"
+
+
 def _validate_render_languages(backend, req, seg_ids, regen_only, spoken_texts, min_spoken_s=None):
     """Validate the final local render set, including repaired cache misses.
 
@@ -2199,8 +2210,9 @@ async def _run_dub(requested_job_id: str, req: DubRequest, *, planning: bool = F
                         if gap > GAP_OVERFLOW_BUFFER_S:
                             effective_end += min(gap - GAP_OVERFLOW_BUFFER_S, GAP_OVERFLOW_MAX_S)
                     spoken = trim_speech_padding(audio_tensor, backend.sample_rate)
-                    if spoken.shape[-1] > int(max(0, effective_end - seg.start) * backend.sample_rate):
-                        yield f"data: {json.dumps({'type': 'error', 'segment': i, 'segment_id': seg_id, 'error_code': 'dub_timing_overflow', 'error': 'The speech does not fit its time slot. Shorten the text or adjust the timing.'})}\n\n"
+                    slot_samples = int(max(0, effective_end - seg.start) * backend.sample_rate)
+                    if spoken.shape[-1] > slot_samples:
+                        yield _concise_overflow(i, seg_id, spoken.shape[-1], slot_samples, backend.sample_rate)
                         return
                 try:
                     del audio_tensor
@@ -2512,7 +2524,7 @@ async def _run_dub(requested_job_id: str, req: DubRequest, *, planning: bool = F
                             fit_status.append({"status": "fits", "auto_adjusted": True,
                                                "audio_rate": round(rate, 3), "compression_applied": True})
                         else:
-                            yield f"data: {json.dumps({'type': 'error', 'segment': i, 'segment_id': seg_order[i], 'error_code': 'dub_timing_overflow', 'error': 'The speech does not fit its time slot. Shorten the text or adjust the timing.'})}\n\n"
+                            yield _concise_overflow(i, seg_order[i], wl, slot_samples, sr)
                             return
                     else:
                         fit_status.append({"status": "fits"})

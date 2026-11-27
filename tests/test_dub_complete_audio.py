@@ -487,6 +487,8 @@ def test_long_phrase_stops_before_generating_the_rest(render_dub):
     events = render_dub.run(segments=[dict(start=0, end=1, text='first'), dict(start=1, end=2, text='later')], segment_ids=['a', 'b'])
     assert events[-1]['error_code'] == 'dub_timing_overflow'
     assert events[-1]['segment_id'] == 'a'
+    assert events[-1]['speech_s'] == pytest.approx(3)
+    assert events[-1]['room_s'] == pytest.approx(1)
     assert len(render_dub.generated) == 1
 
 
