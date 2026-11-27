@@ -7,7 +7,7 @@ Changes beyond [upstream VoiceStudio at `669ed5ef`](https://github.com/debpalash
 - **Per-line direction** adds voice reference audio and transcripts, emotion
   references and strengths, and seed overrides to dub segments. These inputs
   also identify reusable takes.
-- **Audio effects** add echo and public-address presets with reverb tails.
+- **Audio effects** add echo and public-address presets with reverb tails and a narrow-band telephone receiver preset.
 - **Shared media** keeps a full-quality extract for client-side separation,
   lets administrators attach the resulting stems, and lets them fork a job
   over hard-linked media for another voice.

@@ -128,6 +128,18 @@ EFFECT_PRESETS = {
             {"type": "limiter", "threshold_db": -1.0},
         ],
     },
+    "telephone": {
+        "label": "Telephone",
+        "icon": "☎️",
+        "description": "Narrow-band speech from a telephone receiver.",
+        # Each filter has a 6 dB/octave slope. Cascade pairs for a handset passband.
+        "chain": [
+            {"type": "highpass", "cutoff_hz": 300},
+            {"type": "highpass", "cutoff_hz": 300},
+            {"type": "lowpass", "cutoff_hz": 3400},
+            {"type": "lowpass", "cutoff_hz": 3400},
+        ],
+    },
     "pa": {
         "label": "PA",
         "icon": "📢",

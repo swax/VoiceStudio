@@ -29,7 +29,7 @@ def _make_test_audio(duration_s=1.0, sample_rate=24000) -> torch.Tensor:
 class TestListEffectPresets:
     def test_returns_all_presets(self):
         presets = list_effect_presets()
-        assert len(presets) == 8
+        assert len(presets) == 9
         ids = [p["id"] for p in presets]
         assert "broadcast" in ids
         assert "cinematic" in ids
@@ -39,6 +39,7 @@ class TestListEffectPresets:
         assert "bright" in ids
         assert "echo" in ids
         assert "pa" in ids
+        assert "telephone" in ids
 
     def test_preset_has_required_fields(self):
         for preset in list_effect_presets():
@@ -73,6 +74,19 @@ class TestGetEffectChain:
 
 
 class TestApplyEffectsChain:
+    @pytest.mark.parametrize("sample_rate", [16000, 24000, 48000])
+    def test_handset_preserves_speech_band_and_timing(self, sample_rate):
+        # An impulse reports the whole frequency response and exposes delayed echoes.
+        audio = torch.zeros(1, sample_rate)
+        audio[0, sample_rate // 4] = 0.5
+        result = apply_effects_chain(audio, sample_rate, get_effect_chain("telephone"))
+        assert result.shape == audio.shape
+        spectrum = torch.fft.rfft(result[0]).abs()
+        assert spectrum[1000] > 0.32
+        assert spectrum[90] < 0.15 * spectrum[1000]
+        assert spectrum[7000] < 0.25 * spectrum[1000]
+        assert result[0, sample_rate // 4 + sample_rate // 50:].abs().max() < 1e-6
+
     @pytest.mark.parametrize("preset,tail_ms", [("echo", 1000), ("pa", 500)])
     def test_optional_reverb_tail_rings_out_and_fades(self, preset, tail_ms):
         sample_rate = 24000
