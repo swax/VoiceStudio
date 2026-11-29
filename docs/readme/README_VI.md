@@ -4,14 +4,23 @@ This fork supplies the VoiceStudio backend for [Dub Anything](https://github.com
 
 Changes beyond [upstream VoiceStudio at `4aa2cd27`](https://github.com/debpalash/VoiceStudio/commit/4aa2cd27b680be9e3a9192be8240975a90fcb003).
 
-- **Per-line direction** adds voice reference audio and transcripts, emotion
-  references and strengths, and seed overrides to dub segments. These inputs
-  also identify reusable takes.
-- **Audio effects** add echo and public-address presets with reverb tails and a narrow-band telephone receiver preset.
+- **Per-line direction** lets a dub segment carry its own voice reference
+  (audio and transcript), an emotion reference and strength for engines that
+  take one, and a seed. These inputs also identify reusable takes.
+- **Overflow reports** say how long the speech ran and how much room its slot
+  had when a take does not fit.
+- **Audio effects** add echo, public-address and telephone presets, with
+  reverb damping and tails that ring out after the speech ends.
 - **Job forking** lets administrators fork a prepared job over hard-linked
   media, to render another voice without uploading or separating it again.
 - **Legacy Windows AMD support** adapts the backend and IndexTTS sidecar
   for Torch `2.9.1+rocm7.13.x`.
+
+Changes that started here and are now upstream: source-language hints
+([#3869](https://github.com/debpalash/VoiceStudio/pull/3869)), IndexTTS seed forwarding ([#3870](https://github.com/debpalash/VoiceStudio/pull/3870)), Windows test portability
+([#4197](https://github.com/debpalash/VoiceStudio/pull/4197)), watermarking off the event loop ([#4198](https://github.com/debpalash/VoiceStudio/pull/4198)), the tokenizer
+licence check against the installed revision ([#4498](https://github.com/debpalash/VoiceStudio/pull/4498)) and externally
+separated stems ([#4499](https://github.com/debpalash/VoiceStudio/pull/4499)).
 
 [Dub Anything setup](https://github.com/swax/dub-anything/blob/main/docs/setup.md)
 
