@@ -296,10 +296,10 @@ class TranscriptSyncRequest(BaseModel):
 
 
 class DubAttachStemsRequest(BaseModel):
-    """Stems the client separated itself, as file names in the job folder."""
+    """WAV filenames in a prepared job's directory."""
 
-    vocals: str = Field(min_length=1, max_length=255)
-    no_vocals: str | None = Field(default=None, min_length=1, max_length=255)
+    vocals: str = Field(min_length=1, max_length=240)
+    no_vocals: str | None = Field(default=None, min_length=1, max_length=240)
 
 
 class DubForkRequest(BaseModel):

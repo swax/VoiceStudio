@@ -186,6 +186,9 @@ export const pronunciationRoute = createRoute({
 export const projectsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/projects',
+  validateSearch: (search: Record<string, unknown>): { q?: string } => ({
+    q: typeof search.q === 'string' ? search.q : undefined,
+  }),
   component: ProjectsPage,
 });
 export const storiesRoute = createRoute({
@@ -269,12 +272,18 @@ export const openApiRoute = createRoute({
   path: '/settings/openapi',
   component: SettingsPage,
 });
+export const aboutRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/settings/about',
+  component: SettingsPage,
+});
 export const diagnosticsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/settings/diagnostics',
   component: SettingsPage,
 });
 export const routeTree = rootRoute.addChildren([
+  aboutRoute,
   diagnosticsRoute,
   openApiRoute,
   updatesRoute,

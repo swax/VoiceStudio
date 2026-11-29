@@ -17,21 +17,17 @@ from fastapi import Request, Depends, Query
 from fastapi import APIRouter, File, Form, UploadFile, HTTPException
 from fastapi.responses import FileResponse, StreamingResponse, JSONResponse
 
-from api.dependencies import require_admin
+from api.dependencies import consumer_generation, require_admin, require_consumer_reads_admin_writes
 from core.db import db_conn
 from core.config import PREVIEW_DIR
 from core.tasks import task_manager
 from core.logging_utils import log_safe
 from core.media_types import AUDIO_EXTS, MEDIA_EXTS, media_extension, media_upload_suffix, unsupported_media_detail
-from core.url_safety import UnsafeURLError, check_public_url, is_manifest_head, is_manifest_file
+from core.url_safety import UnsafeURLError, check_public_url, is_manifest_file, is_manifest_head
 from core.failure import InvalidMediaFileError
 from core import event_bus
 from schemas.requests import (
-    CleanupSegmentsRequest,
-    DubAttachStemsRequest,
-    DubForkRequest,
-    DubIngestUrlRequest,
-    ParseSubtitleTextRequest,
+    CleanupSegmentsRequest, DubAttachStemsRequest, DubForkRequest, DubIngestUrlRequest, ParseSubtitleTextRequest,
     TranscriptSyncRequest,
 )
 from services.srt_parser import CUE_SOURCE_FIELDS, CUE_SOURCE_ID, vouch_cue_source
@@ -73,6 +69,11 @@ router = APIRouter()
 logger = logging.getLogger("omnivoice.api")
 
 _MAX_COOKIE_EXPORT_BYTES = 1024 * 1024
+# Preview uploads are copied to disk in bounded chunks: the spooled upload file is
+# already on disk, so the only question is how much of it lands in RAM at once.
+_UPLOAD_COPY_CHUNK = 1024 * 1024
+# Enough to tell a playlist or concat manifest from real media (core/url_safety.py).
+_MANIFEST_HEAD_BYTES = 512
 
 
 def _cookie_transport_allowed(
@@ -700,7 +701,9 @@ def dub_sync_transcript(job_id: str, req: TranscriptSyncRequest):
     return {"segments": len(rows)}
 
 
-@router.post("/dub/abort/{job_id}")
+@router.post("/dub/abort/{job_id}", dependencies=[Depends(require_consumer_reads_admin_writes)])
+# Paired phones cancel the dub jobs they start (mobile/contract/SPEC.md), like batch cancel.
+@consumer_generation
 def dub_abort(job_id: str):
     """Cancel in-flight upload/transcribe subprocesses for a job."""
     with _active_procs_lock:
@@ -816,14 +819,20 @@ async def preview_upload(video: UploadFile = File(...)):
     safe_name = f"{uuid.uuid4().hex[:12]}"
     vid_path = os.path.join(PREVIEW_DIR, f"{safe_name}{ext}")
     wav_path = os.path.join(PREVIEW_DIR, f"{safe_name}.wav")
-    payload = await video.read()
-    if is_manifest_head(payload[:512]):
-        # A playlist/manifest named like a video: ffmpeg would follow its URLs.
-        raise InvalidMediaFileError()
 
     def _write_and_extract() -> bool:
-        with open(vid_path, "wb") as f:
-            f.write(payload)
+        # Check the head before anything is written: a playlist named like a video
+        # must be refused without creating a destination file at all.
+        video.file.seek(0)
+        if is_manifest_head(video.file.read(_MANIFEST_HEAD_BYTES)):
+            # A playlist/manifest named like a video: ffmpeg would follow its URLs.
+            raise InvalidMediaFileError()
+        # Stream the spooled upload onto disk. `await video.read()` kept the whole
+        # body in RAM, so one long preview could get the backend OOM-killed; a
+        # size cap would break legitimate long videos, so copy in chunks instead.
+        video.file.seek(0)
+        with open(vid_path, "wb") as out:
+            shutil.copyfileobj(video.file, out, _UPLOAD_COPY_CHUNK)
         if ext in {".wav", ".mp3", ".m4a", ".aac"}:
             return False
         try:
@@ -937,14 +946,13 @@ async def dub_upload(
     job_id: Optional[str] = Form(None),
     input_type: str = Form("video"),
     source_lang: Optional[str] = Form(None),
-    separate: bool = Form(True),
     separate_background: bool = Form(True),
+    external_stems: bool = Form(False),
 ):
     """Accept a media upload, write to disk, queue background prep task.
 
-    With ``separate`` false the voices are not separated: the client
-    separates them itself and attaches its stems (``POST /dub/stems``)
-    before transcribing.
+    ``external_stems`` keeps the full-quality audio extract for an external
+    separator and skips Demucs. Attach the result before transcribing.
 
     `input_type` is "video" (default) or "audio". Audio-only jobs (#119) skip
     scene detection, thumbnailing, and the final video mux — the transcribe →
@@ -1068,18 +1076,15 @@ async def dub_upload(
     filename = video.filename or f"video{ext}"
     task_id = f"prep_{job_id}"
     await task_manager.add_task(
-        task_id,
-        "prep",
-        _ingest_gen,
-        job_id,
-        job_dir,
+        task_id, "prep",
+        _ingest_gen, job_id, job_dir,
         {
             "kind": "file",
             "path": video_path,
             "input_type": input_type,
             "source_lang": source_lang_override,
-            "separate": separate,
             "separate_background": separate_background,
+            "external_stems": external_stems,
         },
         filename,
     )
@@ -1091,18 +1096,14 @@ async def dub_upload(
 
 @router.post("/dub/stems/{job_id}", dependencies=[Depends(require_admin)])
 async def dub_attach_stems(job_id: str, req: DubAttachStemsRequest):
-    """Make stems the client separated itself the job's voices and bed.
-
-    The files must already be in the job folder; they are named relative to
-    it, and must last as long as the job's audio.
-    """
+    """Register externally separated WAVs with a prepared dubbing job."""
     try:
-        updates = await asyncio.to_thread(dub_pipeline.attach_stems, job_id, req.vocals, req.no_vocals)
+        has_bg = await asyncio.to_thread(dub_pipeline.attach_external_stems, job_id, req.vocals, req.no_vocals)
     except LookupError:
         raise HTTPException(status_code=404, detail="Dub job not found") from None
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
-    return {"job_id": job_id, **updates}
+    return {"job_id": job_id, "has_bg": has_bg}
 
 
 @router.post("/dub/fork/{job_id}", dependencies=[Depends(require_admin)])

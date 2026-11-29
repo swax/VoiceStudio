@@ -1,3 +1,4 @@
+import { renameSyncWithRetry } from './rename-retry';
 import { localDataIdentity } from './local-data-identity';
 import { decideMissingRuntime, runtimeWasInstalled } from './runtime-repair';
 import { windowsRocmInstalled, windowsRocmRequested } from './runtime-windows-rocm';
@@ -1978,10 +1979,10 @@ export class BackendSupervisor extends EventEmitter<{
                   : code === TORCH_DLL_INIT_FAILED_CODE
                     ? 'torch_dll_init_failed'
                     : code === RUNTIME_FILES_LOCKED_CODE
-                    ? 'files_locked'
-                    : ['EACCES', 'EPERM', 'EROFS'].includes(code || '')
-                      ? 'access'
-                      : undefined;
+                      ? 'files_locked'
+                      : ['EACCES', 'EPERM', 'EROFS'].includes(code || '')
+                        ? 'access'
+                        : undefined;
         this.setupRequiredGib =
           code === 'ENOSPC' ? (error as { requiredGib?: number }).requiredGib : undefined;
         this.runtimeRepairFailed = this.repairAttempted;
@@ -2304,11 +2305,15 @@ export class BackendSupervisor extends EventEmitter<{
       throw new Error('runtime_region_unavailable');
     if (typeof raw !== 'string' || !RUNTIME_REGIONS.has(raw as RuntimeRegion))
       throw new Error('invalid_runtime_region');
+    const path = runtimePreferencesPath();
+    const temporary = path + '.' + process.pid + '.tmp';
+    try {
+      writeFileSync(temporary, JSON.stringify({ region: raw }, null, 2));
+      renameSyncWithRetry(temporary, path);
+    } finally {
+      rmSync(temporary, { force: true });
+    }
     this.runtimeRegion = raw as RuntimeRegion;
-    writeFileSync(
-      runtimePreferencesPath(),
-      JSON.stringify({ region: this.runtimeRegion }, null, 2),
-    );
     this.emitStatus();
     return this.runtimeRegion;
   }
@@ -2423,6 +2428,7 @@ export class BackendSupervisor extends EventEmitter<{
       ...(typeof this.exitCode === 'number' ? { exitCode: this.exitCode } : {}),
       ...(this.exitSignal ? { signal: String(this.exitSignal) } : {}),
       ...(downloadHost ? { downloadHost } : {}),
+      ...(failedSource?.host ? { failedDownloadHost: failedSource.host } : {}),
       // The transfer total belongs to the progress source, not a different failed archive.
       ...(progress.downloadedBytes && (!failedSource || failedSource.host === progress.downloadHost)
         ? { downloadedBytes: progress.downloadedBytes }

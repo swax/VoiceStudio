@@ -13,11 +13,26 @@ import { compactSourceLabel } from './dub-source-row';
 const STEPS = ['dub.upload_transcribe', 'dub.translate', 'dub.generate_dub'] as const;
 
 /** One compact line for the three steps; the numbered sidebar holds their controls. */
-export function DubProgress({ current, busy }: { current: number; busy?: boolean }) {
+export function DubProgress({
+  current,
+  busy,
+  skipTranscription = false,
+  skipTranslation = false,
+}: {
+  current: number;
+  busy?: boolean;
+  skipTranscription?: boolean;
+  skipTranslation?: boolean;
+}) {
   const { t } = useTranslation();
+  const steps = [
+    skipTranscription ? 'dub.prepare_project' : STEPS[0],
+    skipTranslation ? 'dub.srt_in_target' : STEPS[1],
+    STEPS[2],
+  ];
   return (
     <ol className="flex min-w-0 flex-wrap items-center justify-center gap-x-1 gap-y-1 text-xs text-muted-foreground">
-      {STEPS.map((label, index) => {
+      {steps.map((label, index) => {
         const active = index === current;
         return (
           <li key={label} className="flex min-w-0 items-center gap-1">
@@ -60,15 +75,12 @@ export function DubProgress({ current, busy }: { current: number; busy?: boolean
 export function DubEmptyState({
   session,
   busy,
-  stage,
   localPreview,
   demo,
   onChangeFile,
 }: {
   session: DubSession;
   busy: boolean;
-  /** Translation key of the running stage. */
-  stage: string;
   /** Object URL of the file picked in this window, when the sidebar shows no preview. */
   localPreview?: string;
   /** The sample comparison, shown only while nothing is loaded. */
@@ -117,16 +129,12 @@ export function DubEmptyState({
         <h2 className="truncate text-base font-semibold" title={session.filename}>
           {compactSourceLabel(session.filename)}
         </h2>
-        {busy ? (
-          <p role="status" className="text-sm text-muted-foreground">
-            {t(stage)}
-          </p>
-        ) : issue ? (
+        {!busy && issue && (
           <p role="status" className="flex items-center justify-center gap-1.5 text-sm">
             <TriangleAlertIcon aria-hidden="true" className="size-4 shrink-0 text-warning" />
             {t(DUB_INPUT_ISSUE_KEYS[issue])}
           </p>
-        ) : null}
+        )}
       </div>
       {issue && !busy && (
         <Button size="sm" variant="outline" onClick={onChangeFile}>
@@ -134,7 +142,12 @@ export function DubEmptyState({
           {t('dub.change_file')}
         </Button>
       )}
-      <DubProgress current={0} busy={busy} />
+      <DubProgress
+        current={0}
+        busy={busy}
+        skipTranscription={session.skipTranscription}
+        skipTranslation={Boolean(session.subtitleTargetLang)}
+      />
     </div>
   );
 }

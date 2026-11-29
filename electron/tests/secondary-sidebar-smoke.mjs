@@ -41,12 +41,12 @@ try {
         await page.locator('[data-slot="account-corner"] button .lucide-bell').count(),
         1,
       );
-      // Voice, Stories and Dubbing are flyout group buttons; the other five are direct links.
+      // The rail exposes its workspace groups, shortcuts menu, home and pinned destinations.
       const compactNav = compactMain.getByRole("navigation", {
         name: "Workspaces",
       });
-      assert.equal(await compactNav.getByRole("button").count(), 3);
-      assert.equal(await compactNav.getByRole("link").count(), 5);
+      assert.equal(await compactNav.getByRole("button").count(), 4);
+      assert.equal(await compactNav.getByRole("link").count(), 3);
       assert.equal(
         await page.locator(".brand-sidebar:not([data-slot=compact-main-sidebar])")
           .count(),
@@ -138,12 +138,18 @@ try {
     .click();
   await page.getByRole("link", { name: "Clone", exact: true }).click();
   await page.waitForURL("**/#/clone");
-  // Clone shows its library as a context pane, so navigation stays an icon rail.
+  // Clone keeps the icon rail while the chooser presents saved voices in the workspace.
   assert.equal(
     await page.locator("[data-slot=compact-main-sidebar]").count(),
     1,
   );
-  await page.getByRole("tab", { name: "Saved voices", exact: true }).waitFor();
+  const chooser = page.locator("[data-slot=voice-chooser]");
+  await chooser.getByRole("heading", { name: "Saved voices", exact: true }).waitFor();
+  const library = page.locator('[data-slot=secondary-sidebar][data-variant=library]');
+  await library.waitFor({ state: "attached" });
+  assert.equal(await library.isVisible(), false, "The chooser already lists saved voices");
+  await page.getByRole("button", { name: "Recent takes", exact: true }).click();
+  await library.getByRole("tab", { name: "Saved voices", exact: true }).waitFor();
   await page.setViewportSize({ width: 640, height: 900 });
   for (const route of [
     "stories",
@@ -183,12 +189,12 @@ try {
     const row = page.locator("[data-slot=settings-row]").first();
     await row.waitFor();
     const bounds = await row.boundingBox();
-    assert.ok(
-      // Settings now sits beside both the main sidebar and its own nav; the content must
-      // still reach the right edge of the window (minus the page gutter).
-      bounds.x + bounds.width >= width - 48,
-      "Settings content should fill available width",
-    );
+    const pane = await row.locator('xpath=ancestor::section[header][1]').boundingBox();
+    // The content column is centered and capped on wide windows. On smaller
+    // windows it uses the available pane width, allowing for gutters and scrollbars.
+    assert.ok(bounds.width >= Math.min(pane.width, 1152) - 120, 'Settings row width');
+    assert.ok(Math.abs((bounds.x + bounds.width / 2) - (pane.x + pane.width / 2)) < 20,
+      'Settings content should be centered in its pane');
     assert.ok(
       await page.evaluate(
         () => document.documentElement.scrollWidth <= innerWidth,

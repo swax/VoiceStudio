@@ -102,7 +102,7 @@ export function SaveProfileForm({
 
   return (
     <form
-      className="flex flex-col gap-4 rounded-xl border border-border/60 bg-muted/20 p-5"
+      className="flex flex-col gap-4 studio-panel p-5"
       onSubmit={(event) => {
         event.preventDefault();
         event.stopPropagation();
@@ -383,7 +383,7 @@ export function ReferencePanel({
           </div>
         </div>
 
-        {!hasReference ? <ReferenceSourcePicker /> : null}
+        {!hasReference ? <ReferenceSourcePicker compact={setup} /> : null}
 
         {file ? (
           <div className="flex flex-col gap-2 rounded-lg bg-muted/30 p-3">

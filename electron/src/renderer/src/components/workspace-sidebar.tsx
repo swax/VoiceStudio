@@ -98,6 +98,8 @@ export function SecondarySidebar({
   libraryLabel,
   collapsed: controlledCollapsed,
   onCollapsedChange,
+  view: controlledView,
+  onViewChange,
   tabsInHeader = false,
 }: {
   title: string;
@@ -106,6 +108,9 @@ export function SecondarySidebar({
   className?: string;
   size?: 'default' | 'wide' | 'spacious';
   variant?: 'controls' | 'navigation' | 'library';
+  /** Allows guided actions to reveal controls without discarding saved-pane state. */
+  view?: 'controls' | 'library';
+  onViewChange?: (view: 'controls' | 'library') => void;
   meta?: ReactNode;
   /** Pinned below the scrolling content; hidden while collapsed or on the library tab. */
   footer?: ReactNode;
@@ -129,12 +134,17 @@ export function SecondarySidebar({
   // Collapsed, the header row is an empty drag strip, so nothing needs to clear the lights.
   const [headerRef, lightsInset] = useTrafficLightInset(isMac() && !fullscreen && !collapsed);
   const titleInShell = useTitleInShell(headerRef, title);
-  const [view, setView] = useState<'controls' | 'library'>('controls');
-  const [libraryVisited, setLibraryVisited] = useState(false);
+  const [uncontrolledView, setView] = useState<'controls' | 'library'>('controls');
+  const view = controlledView ?? uncontrolledView;
+  const [libraryVisited, setLibraryVisited] = useState(controlledView === 'library');
+  useLayoutEffect(() => {
+    if (view === 'library') setLibraryVisited(true);
+  }, [view]);
   const tabsId = useId();
   const chooseView = (next: 'controls' | 'library') => {
     if (next === 'library') setLibraryVisited(true);
-    setView(next);
+    if (controlledView === undefined) setView(next);
+    onViewChange?.(next);
   };
   const showLibrary = library != null && view === 'library';
   const setCollapsed = (next: boolean | ((current: boolean) => boolean)) => {
@@ -206,9 +216,9 @@ export function SecondarySidebar({
           onClick={() => chooseView(value)}
           title={label}
           className={cn(
-            'h-7 min-w-0 flex-1 truncate rounded-md px-2 text-xs font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring',
+            'relative h-7 min-w-0 truncate rounded-sm px-2 text-sm font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring',
             view === value
-              ? 'bg-accent/80 text-foreground'
+              ? 'text-foreground after:absolute after:inset-x-2 after:bottom-0 after:h-0.5 after:rounded-full after:bg-current'
               : 'text-muted-foreground hover:bg-accent/45 hover:text-foreground',
           )}
         >
@@ -238,7 +248,7 @@ export function SecondarySidebar({
         } as CSSProperties
       }
       className={cn(
-        'secondary-sidebar relative [--pane-resize-display:flex] @max-[40rem]:[--pane-resize-display:none] flex min-h-0 shrink-0 flex-col border-r border-border/55 bg-[color-mix(in_oklab,var(--muted)_13%,var(--background))] [container-type:inline-size]',
+        'secondary-sidebar relative [--pane-resize-display:flex] @max-[40rem]:[--pane-resize-display:none] flex min-h-0 shrink-0 flex-col [container-type:inline-size]',
         collapsed
           ? 'w-11'
           : 'w-[var(--secondary-sidebar-width)] @max-[40rem]:max-h-[40%] @max-[40rem]:w-full @max-[40rem]:border-r-0 @max-[40rem]:border-b',
@@ -248,24 +258,22 @@ export function SecondarySidebar({
         <div
           {...resize.separatorProps}
           aria-label={title}
-          className="group/resize absolute inset-y-0 -right-1 z-20 [display:var(--pane-resize-display)] w-2 cursor-col-resize touch-none items-center justify-center outline-none"
-        >
-          <span className="h-10 w-px rounded-full bg-border/0 transition-[height,background-color,box-shadow] duration-150 group-hover/resize:h-16 group-hover/resize:bg-primary/45 group-hover/resize:shadow-[0_0_8px_var(--primary)] group-focus-visible/resize:h-16 group-focus-visible/resize:bg-primary" />
-        </div>
+          className="workspace-resize-handle absolute inset-y-0 -right-1.5 z-20 [display:var(--pane-resize-display)] w-3 cursor-col-resize touch-none outline-none"
+        />
       )}
       <div
         ref={headerRef}
         data-slot="secondary-sidebar-header"
         style={lightsInset ? { paddingInlineStart: lightsInset + 12 } : undefined}
         className={cn(
-          'workspace-titlebar flex h-12 shrink-0 items-center gap-2.5 border-b border-border/45',
+          'workspace-titlebar flex h-12 shrink-0 items-center gap-2.5',
           collapsed ? 'px-1' : 'px-3',
         )}
       >
         {!collapsed && headerTabs && tabList('flex-1')}
         {!collapsed && !headerTabs && (
           <>
-            <span className="grid size-7 shrink-0 place-items-center rounded-lg border border-border/45 bg-background/50 text-primary shadow-[inset_0_1px_0_rgb(255_255_255/7%)]">
+            <span className="grid size-7 shrink-0 place-items-center rounded-lg border border-border/45 bg-card text-primary">
               <Icon aria-hidden="true" className="size-4" />
             </span>
             {/* The page header already names the page top left; a same-named pane keeps
@@ -314,7 +322,7 @@ export function SecondarySidebar({
           hidden={!showLibrary || collapsed}
           className={cn('flex min-h-0 flex-1 flex-col', (!showLibrary || collapsed) && 'hidden')}
         >
-          {libraryVisited
+          {libraryVisited || view === 'library'
             ? typeof library === 'function'
               ? library(showLibrary && !collapsed)
               : library

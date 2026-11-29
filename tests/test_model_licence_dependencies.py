@@ -218,6 +218,7 @@ def test_fallback_check_reads_the_installed_snapshot(ma, monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("bundled_in_pin", [True, False])
 def test_tokenizer_gate_uses_the_loaders_revision(ma, monkeypatch, tmp_path, bundled_in_pin):
+    """The installed and cached main snapshots can disagree in either direction."""
     from huggingface_hub import constants
     from services.omnivoice_checkpoint import omnivoice_pin_kwargs
 

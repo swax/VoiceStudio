@@ -56,7 +56,7 @@ export function CastingBoard({
   // Automatic speaker matching is already a usable default. Keep the editor
   // folded until someone wants to override a voice, which makes the primary
   // upload → language → translate/generate path readable at a glance.
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(true);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const speakers = castSpeakers(segments) as string[];
   if (!speakers.length) return null;
@@ -108,7 +108,7 @@ export function CastingBoard({
   return (
     <details
       open={open}
-      className="group rounded-xl border border-border/40 bg-muted/15 p-3"
+      className="group studio-panel p-3"
       onToggle={(event) => {
         setOpen(event.currentTarget.open);
         if (!event.currentTarget.open) setDropTarget(null);

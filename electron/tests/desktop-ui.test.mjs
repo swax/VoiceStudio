@@ -120,7 +120,7 @@ test('first run: setup gate completes to home', async (t) => {
           const yes = page.getByRole('button', { name: 'Turn on account features', exact: true });
           assert.equal(await yes.isVisible(), true, 'Both choices must carry equal weight');
           await local.click();
-          await local.waitFor({ state: 'detached' });
+          await local.and(page.locator('[aria-pressed="true"]')).waitFor();
         }
       }
     }
@@ -163,6 +163,19 @@ test('backend down: app shows the connecting state without crashing', async (t) 
   await withApp(t, { backend: 'down' }, async ({ page }) => {
     await page.getByText('Connecting to the running engine…').waitFor();
     assert.equal(await page.evaluate(() => typeof window.voicestudio?.files?.saveData), 'function');
+  });
+});
+
+test('closing the dictation shortcut recorder releases keyboard navigation', async (t) => {
+  await withApp(t, {}, async ({ page }) => {
+    await page.evaluate(() => { location.hash = '/settings/models/dictation'; });
+    const summary = page.locator('summary').filter({ hasText: /^Dictation shortcut$/ });
+    await summary.click();
+    await page.getByRole('button', { name: 'Record shortcut', exact: true }).click();
+    await summary.click();
+    assert.equal(await summary.evaluate((el) => el.parentElement.open), false);
+    await page.keyboard.press('Tab');
+    assert.equal(await summary.evaluate((el) => document.activeElement === el), false);
   });
 });
 
@@ -215,7 +228,7 @@ test('settings: theme and language survive restart, user data stays in the profi
       location.hash = '#/settings/appearance';
     });
     const dark = page.getByRole('group', { name: 'Dark', exact: true });
-    // Studio is the default palette, so pick the other one to make the change observable.
+    // VoiceStudio Classic is the default palette, so pick the other one to make the change observable.
     const original = dark.getByRole('button', { name: 'VoiceStudio Original', exact: true });
     await original.click();
     await original.and(page.locator('[aria-pressed="true"]')).waitFor();
@@ -223,7 +236,7 @@ test('settings: theme and language survive restart, user data stays in the profi
     await page.evaluate(() => {
       location.hash = '#/settings/general';
     });
-    await page.getByRole('combobox', { name: 'Language', exact: true }).click();
+    await page.getByRole('button', { name: 'Language', exact: true }).click();
     await page.getByRole('option', { name: 'Deutsch', exact: true }).click();
     await page.waitForFunction(() => localStorage.getItem('voicestudio.locale') === 'de');
 

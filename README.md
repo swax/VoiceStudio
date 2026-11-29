@@ -2,15 +2,14 @@
 
 This fork supplies the VoiceStudio backend for [Dub Anything](https://github.com/swax/dub-anything).
 
-Changes beyond [upstream VoiceStudio at `669ed5ef`](https://github.com/debpalash/VoiceStudio/commit/669ed5ef0da41036da7ed8f2f0b57b93aff733a6).
+Changes beyond [upstream VoiceStudio at `4aa2cd27`](https://github.com/debpalash/VoiceStudio/commit/4aa2cd27b680be9e3a9192be8240975a90fcb003).
 
 - **Per-line direction** adds voice reference audio and transcripts, emotion
   references and strengths, and seed overrides to dub segments. These inputs
   also identify reusable takes.
 - **Audio effects** add echo and public-address presets with reverb tails and a narrow-band telephone receiver preset.
-- **Shared media** keeps a full-quality extract for client-side separation,
-  lets administrators attach the resulting stems, and lets them fork a job
-  over hard-linked media for another voice.
+- **Job forking** lets administrators fork a prepared job over hard-linked
+  media, to render another voice without uploading or separating it again.
 - **Legacy Windows AMD support** adapts the backend and IndexTTS sidecar
   for Torch `2.9.1+rocm7.13.x`.
 

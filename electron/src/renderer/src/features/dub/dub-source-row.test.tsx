@@ -79,7 +79,6 @@ it('replaces the welcome placeholder with the loaded source and its status', () 
     <DubEmptyState
       session={session({ inputIssue: 'no_audio' })}
       busy={false}
-      stage="dub.prep_preparing"
       onChangeFile={onChangeFile}
     />,
   );
@@ -96,10 +95,32 @@ it('keeps the placeholder only while nothing is loaded', () => {
     <DubEmptyState
       session={session({ jobId: null, filename: '' })}
       busy={false}
-      stage=""
       onChangeFile={vi.fn()}
     />,
   );
   expect(screen.getByText('dub.video_dubbing_studio')).toBeTruthy();
   expect(screen.queryByRole('list')).toBeNull();
+});
+
+it('labels subtitle-first preparation without claiming to transcribe or translate', () => {
+  render(
+    <DubEmptyState
+      session={
+        {
+          jobId: 'srt',
+          filename: 'speech.mp4',
+          inputType: 'video',
+          skipTranscription: true,
+          subtitleTargetLang: 'fr',
+        } as DubSession
+      }
+      busy
+      onChangeFile={vi.fn()}
+    />,
+  );
+  expect(screen.queryByText('dub.upload_transcribe')).toBeNull();
+  expect(screen.getByText('dub.prepare_project').closest('[aria-current="step"]')).toBeTruthy();
+  // The page footer announces preparation progress while the source panel shows the steps.
+  expect(screen.queryByRole('status')).toBeNull();
+  expect(screen.getByText('dub.srt_in_target')).toBeTruthy();
 });

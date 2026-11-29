@@ -39,6 +39,7 @@ import sys
 import threading
 import time
 from collections import OrderedDict
+from pathlib import Path
 from typing import AsyncIterator, Optional
 
 import soundfile as sf
@@ -72,6 +73,7 @@ from core.db import db_conn
 from core import event_bus
 from core import failure
 from core.logging_utils import log_safe
+from core.path_security import UnsafePath, resolve_within, safe_relative_path
 
 logger = logging.getLogger("omnivoice.dub_pipeline")
 
@@ -385,6 +387,10 @@ def find_cached_job(content_hash: str, exclude_job_id: str) -> Optional[dict]:
         # audio as its "vocals"; reusing it would make a retry skip separation.
         if job.get("background_separation") == "failed":
             continue
+        # Externally separated stems belong to their own job. A reused job id
+        # can keep an older row's hash, so the flag, not the hash, excludes it.
+        if job.get("external_stems"):
+            continue
         # Jobs written before the marker above existed carry no flag: a cache
         # without a bed on disk is the same failed separation (#4346), and its
         # "vocals" is a byte copy of the source mix.
@@ -637,6 +643,54 @@ def merge_and_save_job(
         return True
 
 
+def _external_stem_path(job_dir: str, name: str, duration: float) -> str:
+    """Validate a WAV in the job directory and return its resolved path."""
+    try:
+        if "/" in safe_relative_path(name):
+            raise UnsafePath("nested stem filename")
+        path = resolve_within(job_dir, name)
+    except UnsafePath as exc:
+        raise ValueError("Stem must be a WAV filename in the job directory") from exc
+    if path.parent != Path(job_dir) or path.suffix.lower() != ".wav" or not path.is_file():
+        raise ValueError("Stem must be an existing WAV in the job directory")
+    try:
+        info = sf.info(path)
+    except (OSError, RuntimeError) as exc:
+        raise ValueError("Stem must be readable WAV audio") from exc
+    if info.format not in {"WAV", "WAVEX", "RF64"} or info.frames <= 0:
+        raise ValueError("Stem must be readable WAV audio")
+    if abs(info.frames / info.samplerate - duration) > 1.0:
+        raise ValueError("Stem duration differs from the source audio by more than one second")
+    return str(path)
+
+
+def attach_external_stems(job_id: str, vocals: str, no_vocals: str | None) -> bool:
+    """Persist validated stems for an external-separation job before transcription."""
+    job_dir = safe_job_dir(job_id)
+    job = get_job(job_id) if job_dir else None
+    if job is None:
+        raise LookupError("Dub job not found")
+    if not job.get("external_stems"):
+        raise ValueError("Prepare the job with external_stems before attaching audio")
+    duration = float(job.get("duration") or 0)
+    voices = _external_stem_path(job_dir, vocals, duration)
+    bed = _external_stem_path(job_dir, no_vocals, duration) if no_vocals else None
+    updates = {"vocals_path": voices, "no_vocals_path": bed, "background_separation": "ok" if bed else "skipped"}
+    with _dub_jobs_lock:
+        if _dub_jobs.get(job_id) is not job or job_id in _withdrawn_jobs:
+            raise LookupError("Dub job not found")
+        if job_id in _inflight_jobs or not job.get("background_separation"):
+            raise ValueError("Wait for media preparation before attaching stems")
+        if job.get("segments") or job.get("dubbed_tracks"):
+            raise ValueError("Attach stems before transcribing or rendering")
+        # A transcription already reading the old audio must not publish: the
+        # write revision it captured no longer matches, so it discards.
+        updates["segments_write_rev"] = segments_revision(job) + 1
+        save_job(job_id, {**job, **updates}, job.get("filename") or "", duration, strict=True)
+        job.update(updates)
+    return bed is not None
+
+
 #: The ingest layer of a job record: its media and their properties. A fork
 #: carries these; transcription, voice references and render state stay with
 #: the job that made them.
@@ -654,56 +708,10 @@ _FORK_FIELDS = (
     "source_lang_override",
     "separate_background",
     "background_separation",
+    "external_stems",
 )
 #: Ingest artifacts kept by file presence rather than in the record.
 _FORK_FILES = ("audio_hq.wav",)
-#: How far an attached stem's length may differ from the job's audio.
-_STEM_TOLERANCE_S = 1.0
-
-
-def _stem_in_job(job_dir: str, name: str, duration: float) -> str:
-    """A stem file directly inside ``job_dir``: a readable audio file as long
-    as the job's audio. Returns its real path."""
-    if not name or os.path.basename(name) != name or name in (".", ".."):
-        raise ValueError(f"stem {name!r} must be a file name inside the job folder")
-    path = os.path.realpath(os.path.join(job_dir, name))
-    if os.path.dirname(path) != os.path.realpath(job_dir) or not os.path.isfile(path):
-        raise ValueError(f"stem {name!r} is not a file in the job folder")
-    try:
-        info = sf.info(path)
-    except Exception as exc:  # any decoder failure means the stem is unusable
-        raise ValueError(f"stem {name!r} is not readable audio") from exc
-    length = info.frames / float(info.samplerate)
-    if duration and abs(length - duration) > _STEM_TOLERANCE_S:
-        raise ValueError(f"stem {name!r} lasts {length:.2f} s; the job's audio lasts {duration:.2f} s")
-    return path
-
-
-def attach_stems(job_id: str, vocals: str, no_vocals: str | None) -> dict:
-    """Record stems a client separated itself as the job's voices and bed.
-
-    The files must already be in the job folder (named relative to it) and as
-    long as the job's audio. Transcription, voice references and mixing read
-    the job's ``vocals_path`` / ``no_vocals_path``, so attach before
-    transcribing. Raises LookupError for an unknown job, ValueError for a bad
-    stem.
-    """
-    job_dir = safe_job_dir(job_id)
-    job = get_job(job_id) if job_dir else None
-    if job is None:
-        raise LookupError("Dub job not found")
-    with _dub_jobs_lock:
-        if job_id in _inflight_jobs:
-            raise ValueError("The job is still being prepared")
-    duration = float(job.get("duration") or 0.0)
-    updates = {"vocals_path": _stem_in_job(job_dir, vocals, duration)}
-    updates["no_vocals_path"] = _stem_in_job(job_dir, no_vocals, duration) if no_vocals else None
-    status = "ok" if updates["no_vocals_path"] else "skipped"
-    if not merge_and_save_job(
-        job_id, {**updates, "background_separation": status}, filename=job.get("filename") or "", duration=duration,
-    ):
-        raise LookupError("Dub job not found")
-    return updates
 
 
 def _link_or_copy(src: str, dst: str) -> None:
@@ -1786,7 +1794,7 @@ async def ingest_pipeline(
     # Audio-only jobs (#119) skip scene detection + thumbnailing below; the
     # transcribe → translate → TTS core is identical.
     input_type = (source.get("input_type") or "video").lower()
-    external_stems = source.get("separate", True) is False
+    external_stems = source.get("external_stems") is True
     separate_background = source.get("separate_background", True) is not False and not external_stems
     extract_hq = separate_background or external_stems
     # Declare the run so a "clear history" arriving before this job's first
@@ -2003,13 +2011,13 @@ async def ingest_pipeline(
             video_path = await _ensure_browser_playable_mp4_for_job(job_id, video_path)
 
         # Content-hash cache: reuse artifacts from previous matching jobs.
-        # Client stems are attached later, so this job cannot offer or reuse cached stems.
+        # External stems belong to this job and never enter the ingest cache.
         content_hash = "" if external_stems else await asyncio.to_thread(compute_file_hash, audio_path)
         # Separation mode is part of artifact identity: neither mode may reuse
         # stems (or their absence) from the other mode. Legacy hashes keep music.
         if content_hash and not separate_background:
             content_hash += ":voice-only"
-        cached = find_cached_job(content_hash, job_id)
+        cached = find_cached_job(content_hash, job_id) if content_hash else None
         if cached:
             logger.info("Cache hit for job %s (hash %s) → reusing artifacts from %s",
                         log_safe(job_id), log_safe(content_hash[:12]), log_safe(cached["job_id"]))
@@ -2078,6 +2086,7 @@ async def ingest_pipeline(
                 "input_type": input_type,
                 "source_lang_override": source.get("source_lang"),
                 "separate_background": separate_background,
+                "external_stems": external_stems,
             }
             if not await aput_and_save_job(
                 job_id, partial, filename=filename, duration=dur, content_hash=content_hash,

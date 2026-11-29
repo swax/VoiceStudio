@@ -50,7 +50,11 @@ export function DubTimeline({
   selectedId,
   onSelect,
   onPreviewSegment,
+  readyIds,
+  issueSeverities,
 }: {
+  readyIds?: ReadonlySet<string>;
+  issueSeverities?: ReadonlyMap<string, 'error' | 'warning'>;
   segments: DubSegment[];
   disabled: boolean;
   mediaDuration?: number;
@@ -321,7 +325,7 @@ export function DubTimeline({
   return (
     <section
       aria-label={t('segmentEditing.timeline')}
-      className="rounded-xl border border-border/60 bg-card/35 p-3 shadow-sm [@media(max-height:700px)]:p-2"
+      className="studio-panel p-3 shadow-sm [@media(max-height:700px)]:p-2"
     >
       <div className="mb-2 flex justify-end gap-1">
         <Button
@@ -356,6 +360,7 @@ export function DubTimeline({
           ref={host}
           style={{ width: `${zoom * 100}%` }}
           role="listbox"
+          aria-label={t('segmentEditing.timeline')}
           aria-orientation="horizontal"
           onClick={(event) => {
             if ((event.target as HTMLElement).closest('[data-timeline-segment]')) return;
@@ -412,6 +417,9 @@ export function DubTimeline({
                 focusId === segment.id &&
                   editMode &&
                   'ring-2 ring-primary ring-offset-1 ring-offset-background',
+                readyIds?.has(segment.id) && 'bg-emerald-500/35',
+                issueSeverities?.get(segment.id) === 'warning' && 'bg-warning/60',
+                issueSeverities?.get(segment.id) === 'error' && 'bg-destructive/60',
                 overlaps.has(segment.id) && 'border-destructive bg-destructive/20',
               )}
               style={{

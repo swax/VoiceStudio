@@ -1,7 +1,7 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider, onlineManager } from '@tanstack/react-query';
 import { beforeEach, expect, it, vi } from 'vitest';
-import i18n from '@/i18n';
+import i18n, * as locales from '@/i18n';
 import type { BackendStatus } from '../../../preload/index.d';
 import { BackendGate, delimitedDiagnostic } from './backend-gate';
 
@@ -30,7 +30,8 @@ vi.mock('./bridge', () => ({
   getBridge: () => bridgeStub.current,
   isMac: () => platform.current === 'darwin',
   appVersion: () => '0.5.8-beta.1',
-  platformFamily: () => (platform.current === 'darwin' ? 'mac' : platform.current === 'win32' ? 'windows' : 'linux'),
+  platformFamily: () =>
+    platform.current === 'darwin' ? 'mac' : platform.current === 'win32' ? 'windows' : 'linux',
 }));
 
 beforeEach(() => {
@@ -39,6 +40,7 @@ beforeEach(() => {
   backendStatus.stage = 'setup_required';
   backendStatus.elapsedMs = 0;
   backendStatus.logTail = [];
+  backendStatus.runtimeInterrupted = true;
   delete backendStatus.message;
   delete backendStatus.diagnosis;
   delete backendStatus.setupIssue;
@@ -277,22 +279,25 @@ it('keeps agent repair available when the backend is down', () => {
 it.each([
   ['offers', { pythonPath: '/broken/env/bin/python' }],
   ['hides', null],
-] as const)('%s the way back to the managed runtime when a launch fails', async (_label, selection) => {
-  backendStatus.stage = 'failed';
-  const getPythonRuntime = vi.fn(async () => ({ selection, overrideActive: false }));
-  bridgeStub.current = { backend: { getPythonRuntime } };
+] as const)(
+  '%s the way back to the managed runtime when a launch fails',
+  async (_label, selection) => {
+    backendStatus.stage = 'failed';
+    const getPythonRuntime = vi.fn(async () => ({ selection, overrideActive: false }));
+    bridgeStub.current = { backend: { getPythonRuntime } };
 
-  render(
-    <BackendGate>
-      <div>workspace</div>
-    </BackendGate>,
-  );
+    render(
+      <BackendGate>
+        <div>workspace</div>
+      </BackendGate>,
+    );
 
-  await waitFor(() => expect(getPythonRuntime).toHaveBeenCalled());
-  const back = i18n.t('settings.python_runtime_use_managed');
-  if (selection) expect(await screen.findByRole('button', { name: back })).toBeEnabled();
-  else expect(screen.queryByRole('button', { name: back })).not.toBeInTheDocument();
-});
+    await waitFor(() => expect(getPythonRuntime).toHaveBeenCalled());
+    const back = i18n.t('settings.python_runtime_use_managed');
+    if (selection) expect(await screen.findByRole('button', { name: back })).toBeEnabled();
+    else expect(screen.queryByRole('button', { name: back })).not.toBeInTheDocument();
+  },
+);
 
 it('passes failed-backend output to the repair request as delimited untrusted data', async () => {
   backendStatus.stage = 'failed';
@@ -634,10 +639,12 @@ it('leads with the fix for a coded failure and keeps Report available', () => {
 
   renderGate('failed');
 
-  expect(screen.getByTestId('backend-cause')).toHaveTextContent(i18n.t('backend.cause_smart_app_control'));
-  expect(
-    screen.getAllByTestId('backend-hint').map((hint) => hint.textContent),
-  ).not.toContain(i18n.t('backend.hint_spawn_blocked'));
+  expect(screen.getByTestId('backend-cause')).toHaveTextContent(
+    i18n.t('backend.cause_smart_app_control'),
+  );
+  expect(screen.getAllByTestId('backend-hint').map((hint) => hint.textContent)).not.toContain(
+    i18n.t('backend.hint_spawn_blocked'),
+  );
   expect(screen.getByTestId('backend-failure-code')).toHaveTextContent(
     'WINDOWS_APP_CONTROL_BLOCKED',
   );
@@ -676,6 +683,38 @@ it('shows download guidance on a failed setup', () => {
 
   expect(screen.getByTestId('backend-cause')).toHaveTextContent(i18n.t('backend.cause_download'));
   expect(screen.getByTestId('backend-hint')).toHaveTextContent(i18n.t('backend.hint_download'));
+  expect(screen.queryByTestId('backend-download-host')).not.toBeInTheDocument();
+  delete backendStatus.failure;
+});
+
+it('names no host when only the progress source of an interrupted download is known', () => {
+  backendStatus.message = 'Runtime setup exited with code 1';
+  backendStatus.failure = {
+    code: 'RUNTIME_DOWNLOAD_INTERRUPTED',
+    stage: 'setup_required',
+    downloadHost: 'files.pythonhosted.org',
+  };
+
+  renderGate('setup_required');
+
+  expect(screen.queryByTestId('backend-download-host')).not.toBeInTheDocument();
+  delete backendStatus.failure;
+});
+
+it('names the host a failed setup download could not reach (#4502)', () => {
+  backendStatus.message = 'Runtime setup exited with code 1';
+  backendStatus.failure = {
+    code: 'RUNTIME_DOWNLOAD_INTERRUPTED',
+    stage: 'setup_required',
+    downloadHost: 'github.com',
+    failedDownloadHost: 'github.com',
+  };
+
+  renderGate('setup_required');
+
+  expect(screen.getByTestId('backend-download-host')).toHaveTextContent(
+    i18n.t('backend.download_failed_host', { host: 'github.com' }),
+  );
   delete backendStatus.failure;
 });
 
@@ -837,8 +876,7 @@ it('labels the binary disk preflight units as GiB and a minimum rather than a do
   );
 });
 
-
-it('names the app version and Beta channel in the setup header (setup screen info)', () => {
+it('opens the installed beta’s notes in setup before the runtime is available', async () => {
   render(
     <BackendGate>
       <div>workspace</div>
@@ -847,29 +885,66 @@ it('names the app version and Beta channel in the setup header (setup screen inf
   const header = screen.getByRole('banner');
   expect(header).toHaveTextContent(i18n.t('app.version', { version: '0.5.8-beta.1' }));
   expect(header).toHaveTextContent(i18n.t('update.channel_beta'));
-  const notes = screen.getByRole('link', { name: i18n.t('update.whats_new') });
-  expect(notes).toHaveAttribute(
-    'href',
-    'https://github.com/debpalash/VoiceStudio/releases/tag/v0.5.8-beta.1',
+  const notes = screen.getByRole('button', { name: i18n.t('update.whats_new') });
+  fireEvent.click(notes);
+  const dialog = await screen.findByRole('dialog', {
+    name: i18n.t('updates.notes_for', { version: '0.5.8-beta.1' }),
+  });
+  await waitFor(() =>
+    expect(dialog).toHaveTextContent('AMD and Intel GPUs now speed up OmniVoice'),
   );
+  expect(dialog).not.toHaveTextContent('ElevenLabs-compatible API: point apps');
+  fireEvent.click(screen.getByRole('button', { name: i18n.t('common.close') }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 });
 
-it('offers help links before anything fails, and names the remote option plainly', () => {
+it('places the release information in the scrolling content immediately before the welcome banner', () => {
   backendStatus.runtimeInterrupted = false;
-  render(
-    <BackendGate>
-      <div>workspace</div>
-    </BackendGate>,
-  );
+  renderGate('setup_required');
+  const version = screen.getByTestId('setup-version');
+  const notes = screen.getByRole('button', { name: i18n.t('update.whats_new') });
+  const hero = screen.getByRole('heading', { name: i18n.t('setup.welcome_title') });
+  const row = version.parentElement!;
+  expect(screen.getByTestId('backend-gate-scroll')).toContainElement(row);
+  expect(row).toHaveTextContent(i18n.t('update.channel_beta'));
+  expect(row).toContainElement(notes);
+  expect(row.nextElementSibling).toContainElement(hero);
+});
+
+it('offers help links before opening either install option', () => {
+  backendStatus.runtimeInterrupted = false;
+  renderGate('setup_required');
   const help = screen.getByTestId('setup-help-links');
+  const actions = help.querySelectorAll('a, button');
+  expect(actions).toHaveLength(4);
+  const footer = screen.getByRole('contentinfo');
+  const discord = within(footer).getByRole('link', { name: i18n.t('setupHelp.discord') });
+  expect(discord.querySelector('img')).toHaveAttribute(
+    'src',
+    expect.stringContaining('social/discord.svg'),
+  );
+  expect(screen.getByTestId('backend-gate-scroll')).not.toContainElement(footer);
+  const header = within(screen.getByRole('banner'));
+  expect(header.getByRole('link', { name: i18n.t('setupHelp.discord_short') })).toHaveAttribute(
+    'href',
+    discord.getAttribute('href'),
+  );
+  expect(header.getByRole('link', { name: i18n.t('supportPlans.pro') })).toHaveAttribute(
+    'href',
+    'https://voicestudio.sh/pro',
+  );
+  expect(header.getByRole('link', { name: i18n.t('setupHelp.cloud') })).toHaveAttribute(
+    'href',
+    'https://app.voicestudio.sh',
+  );
+  for (const action of actions)
+    expect(action.querySelector('svg[aria-hidden="true"]')).toBeTruthy();
   expect(help).toHaveTextContent(i18n.t('setup.help_install'));
   expect(help).toHaveTextContent(i18n.t('setup.help_troubleshooting'));
-  expect(screen.getByRole('link', { name: new RegExp(i18n.t('setup.help_install')) })).toHaveAttribute(
-    'href',
-    expect.stringContaining('docs/install/linux.md'),
-  );
-  openPanel('setup.options');
-  expect(screen.getByRole('button', { name: i18n.t('setup.use_other_computer') })).toBeInTheDocument();
+  expect(
+    screen.getByRole('link', { name: new RegExp(i18n.t('setup.help_install')) }),
+  ).toHaveAttribute('href', expect.stringContaining('docs/install/linux.md'));
+  expect(screen.queryByRole('textbox', { name: i18n.t('settings.remote_backend_url') })).toBeNull();
   backendStatus.runtimeInterrupted = true;
 });
 
@@ -913,15 +988,10 @@ it('offers a newer app before the runtime download', async () => {
   expect(notice).toHaveTextContent(i18n.t('setup.update_first'));
   fireEvent.click(screen.getByRole('button', { name: i18n.t('update.download') }));
   await waitFor(() =>
-    expect((bridgeStub.current as { updates: { download: () => void } }).updates.download).toHaveBeenCalled(),
+    expect(
+      (bridgeStub.current as { updates: { download: () => void } }).updates.download,
+    ).toHaveBeenCalled(),
   );
-});
-
-it('links development builds to the release list, not a tag of the same version', async () => {
-  const { releaseNotesUrl } = await import('./setup-extras');
-  expect(releaseNotesUrl('0.5.8-beta.1', false)).toMatch(/\/releases\/tag\/v0\.5\.8-beta\.1$/);
-  expect(releaseNotesUrl('0.5.8-beta.1', true)).toMatch(/\/releases$/);
-  expect(releaseNotesUrl('0.5.8-dev', false)).toMatch(/\/releases$/);
 });
 
 it('keeps install help visible after a setup failure', () => {
@@ -932,7 +1002,9 @@ it('keeps install help visible after a setup failure', () => {
       <div>workspace</div>
     </BackendGate>,
   );
-  expect(screen.getByTestId('setup-help-links')).toHaveTextContent(i18n.t('setup.help_troubleshooting'));
+  expect(screen.getByTestId('setup-help-links')).toHaveTextContent(
+    i18n.t('setup.help_troubleshooting'),
+  );
   backendStatus.runtimeInterrupted = true;
 });
 
@@ -956,6 +1028,57 @@ function updateBridge(snapshot: unknown, extra: Record<string, unknown> = {}) {
   };
 }
 
+it('opens the update drawer once per offered version and lets setup continue after closing it', async () => {
+  const offer = {
+    status: 'available',
+    currentVersion: '0.5.8-beta.1',
+    availableVersion: '0.5.8-beta.2',
+    progress: 0,
+  };
+  const bridge = updateBridge(offer);
+  renderGate('setup_required');
+  await act(async () => bridge.resolveSnapshot());
+  const title = i18n.t('update.prompt_available', { version: offer.availableVersion });
+  expect(await screen.findByRole('dialog', { name: title })).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: i18n.t('common.close') }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  await act(async () => bridge.emit({ ...offer, status: 'downloading', progress: 5 }));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: i18n.t('update.downloading', { pct: 5 }) }));
+  expect(await screen.findByRole('progressbar')).toHaveAttribute('aria-valuenow', '5');
+});
+
+it('keeps the update in a bottom bar while using other setup controls', async () => {
+  backendStatus.runtimeInterrupted = false;
+  const bridge = updateBridge({
+    status: 'available',
+    currentVersion: '0.5.8-beta.1',
+    availableVersion: '0.5.8-beta.2',
+    progress: 0,
+  });
+  renderGate('setup_required');
+  const install = screen.getByRole('button', { name: i18n.t('modelMaintenance.install') });
+  install.focus();
+  await act(async () => bridge.resolveSnapshot());
+  const title = i18n.t('update.prompt_available', { version: '0.5.8-beta.2' });
+  expect(await screen.findByRole('dialog', { name: title })).toBeVisible();
+  expect(install).toHaveFocus();
+  const notes = screen.getByRole('button', { name: i18n.t('update.whats_new') });
+  fireEvent.mouseDown(notes);
+  fireEvent.mouseUp(notes);
+  fireEvent.click(notes);
+  const releaseDialog = await screen.findByRole('dialog', {
+    name: i18n.t('updates.notes_for', { version: '0.5.8-beta.1' }),
+  });
+  expect(releaseDialog).toBeVisible();
+  const dock = await screen.findByTestId('update-dock');
+  expect(dock).toHaveTextContent(title);
+  fireEvent.click(within(releaseDialog).getByRole('button', { name: i18n.t('common.close') }));
+  await waitFor(() => expect(releaseDialog).not.toBeInTheDocument());
+  fireEvent.click(dock);
+  expect(await screen.findByRole('dialog', { name: title })).toBeVisible();
+});
+
 it('a failed update download keeps the notice with Retry', async () => {
   const bridge = updateBridge({
     status: 'error',
@@ -974,7 +1097,9 @@ it('a failed update download keeps the notice with Retry', async () => {
   expect(notice).toHaveTextContent(i18n.t('update.error_network'));
   fireEvent.click(screen.getByRole('button', { name: i18n.t('update.retry') }));
   await waitFor(() =>
-    expect((bridgeStub.current as { updates: { check: () => void } }).updates.check).toHaveBeenCalled(),
+    expect(
+      (bridgeStub.current as { updates: { check: () => void } }).updates.check,
+    ).toHaveBeenCalled(),
   );
 });
 
@@ -1005,7 +1130,11 @@ it('an update event that arrives before the initial snapshot is not overwritten'
 
 it.each([
   [{ gpu: 'Apple M3 Pro', build: 'metal' }, 'setup.hardware_metal', { gpu: 'Apple M3 Pro' }],
-  [{ gpu: 'NVIDIA GeForce RTX 4070', build: 'cuda' }, 'setup.hardware_cuda', { gpu: 'NVIDIA GeForce RTX 4070' }],
+  [
+    { gpu: 'NVIDIA GeForce RTX 4070', build: 'cuda' },
+    'setup.hardware_cuda',
+    { gpu: 'NVIDIA GeForce RTX 4070' },
+  ],
   [{ build: 'cuda' }, 'setup.hardware_cuda_unnamed', {}],
   [{ build: 'rocm' }, 'setup.hardware_rocm', {}],
   [{ build: 'cpu', reason: 'no_nvidia' }, 'setup.hardware_cpu_no_nvidia', {}],
@@ -1032,39 +1161,96 @@ it('shows no hardware line when none was detected', () => {
   expect(screen.queryByTestId('setup-hardware')).not.toBeInTheDocument();
 });
 
-it('leads with the essentials and keeps every option collapsed by default', () => {
+it('shows the install action, region and Python on first launch, and opens remote settings from Install', async () => {
   backendStatus.runtimeInterrupted = false;
   backendStatus.runtimeFreeGib = 120;
   try {
     renderGate('setup_required');
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(
-      i18n.t('backend.setup_required'),
+      i18n.t('setup.welcome_title'),
     );
-    expect(screen.getByRole('button', { name: i18n.t('backend.setup_required') })).toBeEnabled();
+    const install = screen.getByRole('button', { name: i18n.t('modelMaintenance.install') });
+    expect(install).toBeEnabled();
+    expect(screen.getByTestId('setup-help-links').parentElement).toContainElement(install);
+    const runtimeSection = screen
+      .getByRole('heading', {
+        name: i18n.t('settings.python_runtime_title'),
+      })
+      .closest('section');
+    expect(runtimeSection).toContainElement(
+      screen.getByRole('region', { name: i18n.t('firstrun.env_dir') }),
+    );
+    expect(runtimeSection).toContainElement(screen.getByTestId('python-runtime-quick-search'));
     expect(screen.getByTestId('setup-free-space')).toBeVisible();
-    const toggle = screen.getByRole('button', { name: i18n.t('setup.options') });
-    expect(toggle).toHaveAttribute('aria-expanded', 'false');
-    for (const name of ['settings.language', 'firstrun.region_label']) {
-      expect(screen.queryByRole('combobox', { name: i18n.t(name) })).not.toBeInTheDocument();
-    }
-    expect(screen.queryByTestId('python-runtime-quick-search')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: i18n.t('setup.options') })).toBeNull();
+    expect(screen.getByRole('button', { name: i18n.t('settings.language') })).toBeVisible();
+    expect(screen.getByRole('button', { name: i18n.t('firstrun.region_label') })).toBeVisible();
+    expect(screen.getByTestId('python-runtime-quick-search')).toBeVisible();
     expect(
-      screen.queryByRole('button', { name: i18n.t('setup.use_other_computer') }),
-    ).not.toBeInTheDocument();
-    // A fresh install has nothing to recover from: no recovery disclosure or actions.
+      screen.queryByRole('textbox', { name: i18n.t('settings.remote_backend_url') }),
+    ).toBeNull();
+    fireEvent.click(install);
+    fireEvent.click(
+      await screen.findByRole('menuitem', { name: i18n.t('setup.configure_remote') }),
+    );
+    expect(
+      await screen.findByRole('dialog', { name: i18n.t('settings.remote_backend_title') }),
+    ).toBeVisible();
+    expect(
+      screen.getByRole('textbox', { name: i18n.t('settings.remote_backend_url') }),
+    ).toBeVisible();
+    expect(
+      screen.getByLabelText(i18n.t('settings.remote_backend_key'), { selector: 'input' }),
+    ).toBeVisible();
     expect(screen.queryByRole('button', { name: i18n.t('setup.more_fixes') })).toBeNull();
     expect(screen.queryByRole('button', { name: i18n.t('bootstrap.clean_retry') })).toBeNull();
-
-    fireEvent.click(toggle);
-    expect(toggle).toHaveAttribute('aria-expanded', 'true');
-    expect(toggle).toHaveAttribute('aria-controls', 'setup-panel-options');
-    expect(document.getElementById('setup-panel-options')).toBeInTheDocument();
-    expect(screen.getByRole('combobox', { name: i18n.t('settings.language') })).toBeVisible();
-    expect(screen.getByRole('combobox', { name: i18n.t('firstrun.region_label') })).toBeVisible();
-    expect(screen.getByTestId('python-runtime-quick-search')).toBeVisible();
   } finally {
     backendStatus.runtimeInterrupted = true;
   }
+});
+
+it('shows flags on the selected language and country-specific region choices', async () => {
+  backendStatus.runtimeInterrupted = false;
+  renderGate('setup_required');
+  const language = screen.getByRole('button', { name: i18n.t('settings.language') });
+  expect(language.querySelector('svg[data-language-flag="en"]')).toBeInTheDocument();
+  fireEvent.click(language);
+  const languages = screen.getAllByRole('option');
+  expect(languages).toHaveLength(22);
+  for (const option of languages)
+    expect(option.querySelector('svg[data-language-flag]')).toBeInTheDocument();
+  fireEvent.click(language);
+  const region = screen.getByRole('button', { name: i18n.t('firstrun.region_label') });
+  fireEvent.click(region);
+  for (const code of ['china', 'russia']) {
+    const option = screen.getByRole('option', { name: i18n.t(`bootstrap.region_${code}`) });
+    expect(option.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
+  }
+});
+
+it('starts runtime setup from the footer without granting reporting consent', async () => {
+  backendStatus.runtimeInterrupted = false;
+  const setupRuntime = vi.fn().mockResolvedValue(undefined);
+  const setConsent = vi.fn();
+  bridgeStub.current = {
+    backend: { setupRuntime, getConnection: async () => ({ remote: false }) },
+    diagnostics: {
+      getStatus: async () => ({
+        enabled: false,
+        available: true,
+        opted_in: false,
+        prompted: false,
+      }),
+      setConsent,
+    },
+  };
+  renderGate('setup_required');
+  expect(await screen.findByRole('switch', { name: i18n.t('diagnostics.title') })).toBeChecked();
+  fireEvent.click(screen.getByRole('button', { name: i18n.t('modelMaintenance.install') }));
+  expect(setupRuntime).not.toHaveBeenCalled();
+  fireEvent.click(await screen.findByRole('menuitem', { name: i18n.t('backend.setup_required') }));
+  await waitFor(() => expect(setupRuntime).toHaveBeenCalledOnce());
+  expect(setConsent).not.toHaveBeenCalled();
 });
 
 it('offers each help destination once, swapping in the prefilled report after a failure', () => {
@@ -1079,10 +1265,11 @@ it('offers each help destination once, swapping in the prefilled report after a 
       i18n.t('setup.help_install'),
       i18n.t('setup.help_troubleshooting'),
       i18n.t('reportBug.label'),
-      i18n.t('setupHelp.discord'),
     ]);
     expect(screen.getAllByRole('link', { name: i18n.t('setupHelp.discord') })).toHaveLength(1);
-    expect(screen.getAllByRole('button', { name: i18n.t('setupHelp.download_log') })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: i18n.t('setupHelp.download_log') })).toHaveLength(
+      1,
+    );
     expect(screen.queryByRole('link', { name: i18n.t('setup.help_report') })).toBeNull();
     // Secondary recovery waits behind one disclosure instead of three stacked buttons.
     expect(screen.queryByRole('button', { name: i18n.t('bootstrap.clean_retry') })).toBeNull();
@@ -1142,9 +1329,7 @@ it('makes moving the runtime the primary fix for a full drive (DISK_FULL)', asyn
 
 it('keeps an in-flight interpreter check and its result across closing and reopening Options', async () => {
   let resolveChoice: (value: unknown) => void = () => {};
-  const choosePythonRuntime = vi.fn(
-    () => new Promise((resolve) => (resolveChoice = resolve)),
-  );
+  const choosePythonRuntime = vi.fn(() => new Promise((resolve) => (resolveChoice = resolve)));
   bridgeStub.current = {
     backend: {
       getPythonRuntime: vi.fn(async () => ({ selection: null, overrideActive: false })),
@@ -1172,14 +1357,20 @@ it('keeps an in-flight interpreter check and its result across closing and reope
 });
 
 it('offers independent diagnostic consent before setup and keeps the choice through failures', async () => {
-  const setConsent = vi.fn(async () => ({
-    enabled: false, opted_in: false, available: true, prompted: true,
+  const setConsent = vi.fn(async (enabled: boolean) => ({
+    enabled,
+    opted_in: enabled,
+    available: true,
+    prompted: true,
   }));
   bridgeStub.current = {
     backend: {},
     diagnostics: {
       getStatus: vi.fn(async () => ({
-        enabled: false, opted_in: false, available: true, prompted: false,
+        enabled: false,
+        opted_in: false,
+        available: true,
+        prompted: false,
       })),
       setConsent,
       capture: vi.fn(async () => {}),
@@ -1189,23 +1380,69 @@ it('offers independent diagnostic consent before setup and keeps the choice thro
     'voicestudio.setup.analytics-consent.v1',
     JSON.stringify({ enabled: true, settled: true }),
   );
-  const tree = <BackendGate><div>workspace</div></BackendGate>;
+  const tree = (
+    <BackendGate>
+      <div>workspace</div>
+    </BackendGate>
+  );
   try {
     const view = render(tree);
-    expect(await screen.findByRole('button', { name: i18n.t('diagnostics.allow') })).toBeEnabled();
+    expect(await screen.findByRole('switch', { name: i18n.t('diagnostics.title') })).toBeEnabled();
     for (const stage of ['installing', 'crashed'] as const) {
       backendStatus.stage = stage;
-      view.rerender(<BackendGate><div>workspace</div></BackendGate>);
-      expect(await screen.findByRole('button', { name: i18n.t('diagnostics.allow') })).toBeEnabled();
+      view.rerender(
+        <BackendGate>
+          <div>workspace</div>
+        </BackendGate>,
+      );
+      expect(
+        await screen.findByRole('switch', { name: i18n.t('diagnostics.title') }),
+      ).toBeEnabled();
     }
     expect(setConsent).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: i18n.t('diagnostics.keep_off') }));
+    const toggle = screen.getByRole('switch', { name: i18n.t('diagnostics.title') });
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle).toBeChecked());
+    fireEvent.click(toggle);
     await waitFor(() => expect(setConsent).toHaveBeenCalledWith(false));
-    await waitFor(() => expect(
-      screen.queryByRole('button', { name: i18n.t('diagnostics.allow') }),
-    ).not.toBeInTheDocument());
-    expect(screen.getByRole('switch', { name: i18n.t('diagnostics.title') })).not.toBeChecked();
+    await waitFor(() => expect(toggle).not.toBeChecked());
   } finally {
     localStorage.removeItem('voicestudio.setup.analytics-consent.v1');
+  }
+});
+
+it('shows a retryable region save failure and clears it on success', async () => {
+  backendStatus.runtimeInterrupted = false;
+  const setRuntimeRegion = vi.fn().mockRejectedValueOnce(new Error('disk')).mockResolvedValue('china');
+  bridgeStub.current = { backend: { setRuntimeRegion, getConnection: async () => ({ remote: false }) } };
+  renderGate('setup_required');
+  const choose = () => {
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('firstrun.region_label') }));
+    fireEvent.click(screen.getByRole('option', { name: i18n.t('bootstrap.region_china') }));
+  };
+  choose();
+  const message = await screen.findByText(i18n.t('settings.save_failed'));
+  expect(message).toBeVisible();
+  choose();
+  await waitFor(() => expect(message).not.toBeInTheDocument());
+  expect(setRuntimeRegion).toHaveBeenCalledTimes(2);
+});
+
+it('reports a language load failure and clears it on a successful choice', async () => {
+  backendStatus.runtimeInterrupted = false;
+  const change = vi.spyOn(locales, 'setAppLanguage').mockResolvedValueOnce(false).mockResolvedValue(true);
+  try {
+    renderGate('setup_required');
+    const choose = () => {
+      fireEvent.click(screen.getByRole('button', { name: i18n.t('settings.language') }));
+      fireEvent.click(screen.getByRole('option', { name: /Deutsch/i }));
+    };
+    choose();
+    const message = await screen.findByText(i18n.t('settings.save_failed'));
+    choose();
+    await waitFor(() => expect(message).not.toBeInTheDocument());
+    expect(change).toHaveBeenCalledTimes(2);
+  } finally {
+    change.mockRestore();
   }
 });
