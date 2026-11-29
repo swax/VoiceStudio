@@ -2,7 +2,7 @@
 
 This fork supplies the VoiceStudio backend for [Dub Anything](https://github.com/swax/dub-anything).
 
-Changes beyond [upstream VoiceStudio at `4aa2cd27`](https://github.com/debpalash/VoiceStudio/commit/4aa2cd27b680be9e3a9192be8240975a90fcb003).
+Changes beyond [upstream VoiceStudio at `47c00be2`](https://github.com/debpalash/VoiceStudio/commit/47c00be256291159697392ec85ef46012f3c4470).
 
 - **Per-line direction** lets a dub segment carry its own voice reference
   (audio and transcript), an emotion reference and strength for engines that
