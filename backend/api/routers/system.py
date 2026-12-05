@@ -9,6 +9,7 @@ import psutil
 import asyncio
 import logging
 from fastapi import APIRouter, Depends, File, UploadFile, HTTPException, Query, Request
+from core.upload_copy import copy_upload
 from core.prefs import delete as prefs_delete, set_ as prefs_set
 from services import network_share
 from services import tailscale as _tailscale
@@ -1461,7 +1462,7 @@ async def clean_audio(audio: UploadFile = File(...)):
 async def _do_clean_audio(audio, tmp_dir, clean_id):
     raw_path = os.path.join(tmp_dir, "raw.wav")
     with open(raw_path, "wb") as f:
-        f.write(await audio.read())
+        await copy_upload(audio, f)
 
     converted_path = os.path.join(tmp_dir, "converted.wav")
     ffmpeg = find_ffmpeg()
@@ -1662,6 +1663,21 @@ async def network_check(request: Request):
 async def network_disable(request: Request):
     st = await network_share.disable(request.app)
     return {"enabled": st.enabled}
+
+
+@router.post("/system/network/rotate-pin")
+async def network_rotate_pin(request: Request):
+    """Issue a new share PIN without closing the listener (see network_share.rotate_pin)."""
+    try:
+        st = await network_share.rotate_pin(request.app)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    return {
+        "enabled": st.enabled,
+        "share_port": st.share_port,
+        "pin": st.pin,
+        "lan_addresses": st.lan_addresses,
+    }
 
 
 # ── Tailscale (loopback-only control surface) ────────────────────────────────

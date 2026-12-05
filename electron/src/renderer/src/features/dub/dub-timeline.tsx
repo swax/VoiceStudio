@@ -1,13 +1,5 @@
 import { formatTimestamp } from '@shared/utils/timeFormat';
-import {
-  HeadphonesIcon,
-  LoaderCircleIcon,
-  PlayIcon,
-  TriangleAlertIcon,
-  ZoomInIcon,
-  ZoomOutIcon,
-  MaximizeIcon,
-} from 'lucide-react';
+import { TriangleAlertIcon, ZoomInIcon, ZoomOutIcon, MaximizeIcon } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -18,7 +10,6 @@ import {
   snapTime,
 } from '@shared/utils/timeline';
 import { Button } from '@/components/ui/button';
-import { cn } from '@/lib/utils';
 import {
   requestPlaybackRange,
   requestPlaybackSeek,
@@ -26,6 +17,9 @@ import {
 } from '@/lib/audio/playback-clock';
 import type { DubSegment } from './dub-session';
 import { deleteDubSegment, moveResizeDubSegment } from './dub-session';
+import type { CueBounds } from './dub-cue-playback';
+import { DubTimelineCue } from './dub-timeline-cue';
+import { cueAtPoint, usePaintedCues, useTimelineWaveform } from './timeline-paint';
 
 type Gesture = {
   index: number;
@@ -33,6 +27,7 @@ type Gesture = {
   mode: 'start' | 'end' | 'move';
   pointerId: number;
   x: number;
+  secondsPerPixel: number;
   start: number;
   end: number;
 };
@@ -46,14 +41,21 @@ export function DubTimeline({
   onsets = [],
   peaks = [],
   playbackSource = 'dub-preview',
+  playbackTrack,
+  playbackMediaSource,
+  canPlay = true,
+  canScrub = canPlay,
+  playbackBounds,
   previewingId,
   selectedId,
   onSelect,
   onPreviewSegment,
   readyIds,
+  auditionBlocked,
   issueSeverities,
 }: {
   readyIds?: ReadonlySet<string>;
+  auditionBlocked?: string;
   issueSeverities?: ReadonlyMap<string, 'error' | 'warning'>;
   segments: DubSegment[];
   disabled: boolean;
@@ -61,6 +63,11 @@ export function DubTimeline({
   onsets?: number[];
   peaks?: number[];
   playbackSource?: string;
+  playbackTrack?: string;
+  playbackMediaSource?: string;
+  canPlay?: boolean;
+  canScrub?: boolean;
+  playbackBounds?: (cue: DubSegment) => CueBounds | undefined;
   previewingId?: string | null;
   selectedId: string | null;
   onSelect: (id: string) => void;
@@ -68,11 +75,16 @@ export function DubTimeline({
 }) {
   const { t } = useTranslation();
   const playback = usePlaybackClock(playbackSource);
+  const cueBounds = (segment: DubSegment) => playbackBounds ? playbackBounds(segment) : segment;
+  const playCue = (segment: DubSegment) => {
+    if (!canPlay) return;
+    const bounds = cueBounds(segment);
+    if (bounds) requestPlaybackRange(playbackSource, bounds.start, bounds.end, playbackTrack, playbackMediaSource);
+  };
   const host = useRef<HTMLDivElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const [zoom, setZoom] = useState(1);
   const [timelineWidth, setTimelineWidth] = useState(1000);
-  const onsetCanvas = useRef<HTMLCanvasElement>(null);
   const segmentRefs = useRef(new Map<string, HTMLDivElement>());
   const gesture = useRef<Gesture | null>(null);
   const liveRef = useRef<{ id: string; start: number; end: number } | null>(null);
@@ -83,12 +95,25 @@ export function DubTimeline({
   } | null>(null);
   const [focusId, setFocusId] = useState<string | null>(selectedId || segments[0]?.id || null);
   const [editMode, setEditMode] = useState(false);
+  const fitted = useMemo(() => {
+    if (!canPlay || !playbackBounds) return [];
+    return segments.flatMap((segment) => {
+      const range = playbackBounds(segment);
+      return range && (Math.abs(range.start - segment.start) > 0.05 || Math.abs(range.end - segment.end) > 0.05)
+        ? [{ id: segment.id, start: range.start, end: range.end }]
+        : [];
+    });
+  }, [canPlay, playbackBounds, segments]);
   const duration = Math.max(
     0.3,
     Number.isFinite(mediaDuration) ? Number(mediaDuration) : 0,
     playback.duration,
     ...segments.map((segment) => segment.end),
+    ...fitted.map((range) => range.end),
   );
+  const editDuration = Number.isFinite(mediaDuration) && Number(mediaDuration) > 0
+    ? Number(mediaDuration)
+    : duration;
   const effective = useMemo(
     () =>
       live
@@ -99,72 +124,48 @@ export function DubTimeline({
     [live, segments],
   );
   const overlaps = useMemo(() => detectOverlaps(effective), [effective]);
+  const painting = usePaintedCues({
+    host,
+    viewport,
+    segments: effective,
+    duration,
+    trackWidth: timelineWidth,
+    keep: [focusId ?? segments[0]?.id, selectedId, live?.id],
+    overlaps,
+    issues: issueSeverities,
+    ready: readyIds,
+  });
+  const onsetCanvas = useTimelineWaveform({
+    host,
+    onsets,
+    peaks,
+    duration,
+    editDuration,
+    onWidth: setTimelineWidth,
+  });
+
+  /** The cue under a click on the track itself; element cues handle their own events. */
+  const cueAt = (event: React.MouseEvent<HTMLDivElement>) => {
+    if ((event.target as HTMLElement).closest('[data-timeline-segment]')) return null;
+    const bounds = event.currentTarget.getBoundingClientRect();
+    const index = cueAtPoint(effective, {
+      x: event.clientX - bounds.left,
+      y: event.clientY - bounds.top,
+      width: bounds.width,
+      height: bounds.height,
+      duration,
+    });
+    return index == null ? null : effective[index];
+  };
 
   useEffect(() => {
     if (focusId && segments.some((segment) => segment.id === focusId)) return;
     setFocusId(selectedId || segments[0]?.id || null);
   }, [focusId, segments, selectedId]);
 
-  useEffect(() => {
-    const canvas = onsetCanvas.current;
-    const container = host.current;
-    if (!canvas || !container) return;
-    const draw = () => {
-      const width = container.clientWidth;
-      const height = container.clientHeight;
-      setTimelineWidth(width);
-      const dpr = window.devicePixelRatio || 1;
-      canvas.width = Math.min(8192, Math.max(1, Math.round(width * dpr)));
-      canvas.height = Math.max(1, Math.round(height * dpr));
-      canvas.style.width = `${width}px`;
-      canvas.style.height = `${height}px`;
-      const context = canvas.getContext('2d');
-      if (!context) return;
-      context.clearRect(0, 0, canvas.width, canvas.height);
-      const color = getComputedStyle(canvas).color;
-      if (peaks.length) {
-        const middle = canvas.height / 2;
-        const step = canvas.width / peaks.length;
-        context.fillStyle = color;
-        context.globalAlpha = 0.28;
-        for (let index = 0; index < peaks.length; index += 1) {
-          const amplitude = Math.min(1, Math.max(0.02, peaks[index])) * canvas.height * 0.42;
-          context.fillRect(
-            index * step,
-            middle - amplitude,
-            Math.max(1, step * 0.65),
-            amplitude * 2,
-          );
-        }
-        context.globalAlpha = 1;
-      }
-      context.strokeStyle = color;
-      context.lineWidth = dpr;
-      context.beginPath();
-      for (const onset of onsets) {
-        if (onset < 0 || onset > duration) continue;
-        const x = Math.round((onset / duration) * canvas.width) + 0.5;
-        context.moveTo(x, canvas.height * 0.62);
-        context.lineTo(x, canvas.height);
-      }
-      context.stroke();
-    };
-    draw();
-    const observer = new ResizeObserver(draw);
-    observer.observe(container);
-    const themeObserver = new MutationObserver(draw);
-    themeObserver.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ['class', 'data-theme', 'style'],
-    });
-    return () => {
-      observer.disconnect();
-      themeObserver.disconnect();
-    };
-  }, [duration, onsets, peaks]);
-
   const begin = (event: React.PointerEvent<HTMLDivElement>, index: number) => {
-    if (disabled || event.button !== 0) return;
+    const width = host.current?.clientWidth;
+    if (disabled || event.button !== 0 || !width) return;
     if (((effective[index].end - effective[index].start) / duration) * timelineWidth < 16) return;
     const segment = effective[index];
     const mode =
@@ -179,6 +180,7 @@ export function DubTimeline({
       mode,
       pointerId: event.pointerId,
       x: event.clientX,
+      secondsPerPixel: duration / width,
       start: segment.start,
       end: segment.end,
     };
@@ -192,9 +194,8 @@ export function DubTimeline({
 
   const move = (event: React.PointerEvent<HTMLDivElement>) => {
     const active = gesture.current;
-    const width = host.current?.clientWidth || 0;
-    if (!active || !width) return;
-    const delta = ((event.clientX - active.x) / width) * duration;
+    if (!active) return;
+    const delta = (event.clientX - active.x) * active.secondsPerPixel;
     const proposed =
       active.mode === 'move'
         ? { start: active.start + delta, end: active.end + delta }
@@ -209,10 +210,10 @@ export function DubTimeline({
         prevEnd: segments[active.index - 1]?.end,
         nextStart: segments[active.index + 1]?.start,
         playhead: playback.time,
-        pxPerSec: width / duration,
+        pxPerSec: 1 / active.secondsPerPixel,
         t: edge,
       });
-      const result = snapTime(edge, candidates, (8 / width) * duration);
+      const result = snapTime(edge, candidates, 8 * active.secondsPerPixel);
       if (result.candidate != null) {
         if (active.mode === 'move') {
           const length = active.end - active.start;
@@ -223,7 +224,7 @@ export function DubTimeline({
     }
     const next = clampSegmentEdit(segments, active.index, active.mode, snapped, {
       allowOverlap: event.altKey,
-      duration,
+      duration: editDuration,
     });
     liveRef.current = { id: active.id, ...next };
     setLive(liveRef.current);
@@ -237,7 +238,7 @@ export function DubTimeline({
       moveResizeDubSegment(active.id, {
         start: current.start,
         end: current.end,
-      });
+      }, active.mode);
     liveRef.current = null;
     setLive(null);
     try {
@@ -261,7 +262,7 @@ export function DubTimeline({
 
   const nudge = (event: React.KeyboardEvent<HTMLDivElement>, index: number) => {
     const segment = segments[index];
-    if (disabled) return;
+    if (disabled || event.target !== event.currentTarget) return;
     if (event.key === 'Delete' || event.key === 'Backspace') {
       event.preventDefault();
       event.stopPropagation();
@@ -293,9 +294,9 @@ export function DubTimeline({
         index,
         adjustEnd ? 'end' : 'start',
         adjustEnd ? { start: segment.start, end: onset } : { start: onset, end: segment.end },
-        { duration },
+        { duration: editDuration },
       );
-      moveResizeDubSegment(segment.id, next);
+      moveResizeDubSegment(segment.id, next, adjustEnd ? 'end' : 'start');
       return;
     }
     if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
@@ -317,17 +318,20 @@ export function DubTimeline({
         : mode === 'end'
           ? { start: segment.start, end: segment.end + amount }
           : { start: segment.start + amount, end: segment.end },
-      { duration },
+      { duration: editDuration },
     );
-    moveResizeDubSegment(segment.id, next);
+    moveResizeDubSegment(segment.id, next, mode);
   };
 
   return (
     <section
       aria-label={t('segmentEditing.timeline')}
-      className="studio-panel p-3 shadow-sm [@media(max-height:700px)]:p-2"
+      className="border-b border-border/50 bg-card/30 px-4 py-1.5"
     >
-      <div className="mb-2 flex justify-end gap-1">
+      <div className="flex items-center justify-end gap-1">
+        <h2 className="me-auto text-xs font-medium text-muted-foreground">
+          {t('segmentEditing.timeline')}
+        </h2>
         <Button
           size="icon-sm"
           variant="ghost"
@@ -363,21 +367,44 @@ export function DubTimeline({
           aria-label={t('segmentEditing.timeline')}
           aria-orientation="horizontal"
           onClick={(event) => {
-            if ((event.target as HTMLElement).closest('[data-timeline-segment]')) return;
+            const hit = cueAt(event);
+            if (hit) {
+              selectAndFocus(hit.id);
+              return;
+            }
+            if (!canScrub || (event.target as HTMLElement).closest('[data-timeline-segment]')) return;
             const bounds = event.currentTarget.getBoundingClientRect();
             if (bounds.width > 0)
               requestPlaybackSeek(
                 playbackSource,
                 ((event.clientX - bounds.left) / bounds.width) * duration,
+                { track: playbackTrack, mediaSource: playbackMediaSource, deferClamping: true },
               );
           }}
-          className="relative h-16 touch-none overflow-hidden rounded-lg border border-border/50 bg-muted/20 [background-image:repeating-linear-gradient(90deg,transparent_0,transparent_calc(10%_-_1px),color-mix(in_oklch,var(--border),transparent_55%)_10%)] [@media(max-height:700px)]:h-14"
+          onDoubleClick={(event) => {
+            const hit = cueAt(event);
+            if (hit) playCue(hit);
+          }}
+          className="relative h-12 touch-none overflow-hidden rounded-lg border border-border/50 bg-muted/20 [background-image:repeating-linear-gradient(90deg,transparent_0,transparent_calc(10%_-_1px),color-mix(in_oklch,var(--border),transparent_55%)_10%)] [@media(max-height:700px)]:h-9"
         >
           <canvas
             ref={onsetCanvas}
             aria-hidden="true"
             className="pointer-events-none absolute inset-0 text-muted-foreground/45"
           />
+          <canvas
+            ref={painting.canvas}
+            aria-hidden="true"
+            data-slot="timeline-painted-cues"
+            className="pointer-events-none absolute inset-0"
+          />
+          <span ref={painting.palette} aria-hidden="true" hidden>
+            <span data-tone="cue" className="text-primary/30" />
+            <span data-tone="ready" className="text-primary/25" />
+            <span data-tone="warning" className="text-warning/60" />
+            <span data-tone="error" className="text-destructive/60" />
+            <span data-tone="overlap" className="text-destructive/20" />
+          </span>
           {playback.duration > 0 && (
             <span
               aria-hidden="true"
@@ -387,104 +414,59 @@ export function DubTimeline({
               }}
             />
           )}
-          {effective.map((segment, index) => (
-            <div
-              key={segment.id}
-              ref={(element) => {
-                if (element) segmentRefs.current.set(segment.id, element);
-                else segmentRefs.current.delete(segment.id);
-              }}
-              role="option"
-              tabIndex={focusId === segment.id || (!focusId && index === 0) ? 0 : -1}
-              data-timeline-segment={segment.id}
-              aria-label={`${t('clone.text_label')} ${index + 1}, ${formatTime(segment.start)} - ${formatTime(segment.end)}`}
-              aria-selected={selectedId === segment.id}
-              onClick={() => selectAndFocus(segment.id)}
-              onDoubleClick={() => requestPlaybackRange(playbackSource, segment.start, segment.end)}
-              onKeyDown={(event) => nudge(event, index)}
-              onFocus={() => setFocusId(segment.id)}
-              onBlur={(event) => {
-                if (!event.currentTarget.parentElement?.contains(event.relatedTarget))
-                  setEditMode(false);
-              }}
-              onPointerDown={(event) => begin(event, index)}
-              onPointerMove={move}
-              onPointerUp={finish}
-              onPointerCancel={(event) => finish(event, false)}
-              className={cn(
-                'absolute top-2 flex h-10 min-w-0 cursor-grab items-center overflow-hidden rounded-sm bg-primary/30 px-0 text-[10px] font-medium text-foreground outline-none transition-[box-shadow,background-color] active:cursor-grabbing focus-visible:ring-2 focus-visible:ring-ring [@media(max-height:700px)]:top-1',
-                selectedId === segment.id && 'border-primary/70 bg-primary/35 shadow-sm',
-                focusId === segment.id &&
-                  editMode &&
-                  'ring-2 ring-primary ring-offset-1 ring-offset-background',
-                readyIds?.has(segment.id) && 'bg-emerald-500/35',
-                issueSeverities?.get(segment.id) === 'warning' && 'bg-warning/60',
-                issueSeverities?.get(segment.id) === 'error' && 'bg-destructive/60',
-                overlaps.has(segment.id) && 'border-destructive bg-destructive/20',
-              )}
-              style={{
-                left: `${(segment.start / duration) * 100}%`,
-                width: `${((segment.end - segment.start) / duration) * 100}%`,
-              }}
-            >
-              {((segment.end - segment.start) / duration) * timelineWidth >= 24 && (
-                <span
-                  data-edge="start"
-                  aria-hidden="true"
-                  className="absolute inset-y-0 left-0 w-1.5 cursor-ew-resize bg-foreground/15"
-                />
-              )}
-              {((segment.end - segment.start) / duration) * timelineWidth >= 18 && (
-                <span className="pointer-events-none truncate px-1">{index + 1}</span>
-              )}
-              {selectedId === segment.id &&
-                ((segment.end - segment.start) / duration) * timelineWidth > 60 && (
-                  <span className="ml-auto flex shrink-0 gap-0.5">
-                    <button
-                      type="button"
-                      aria-label={`${t('player.play')} ${index + 1}`}
-                      title={t('player.play')}
-                      className="flex size-5 items-center justify-center rounded-sm bg-background/75 text-foreground shadow-sm hover:bg-background"
-                      onPointerDown={(event) => event.stopPropagation()}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        requestPlaybackRange(playbackSource, segment.start, segment.end);
-                      }}
-                    >
-                      <PlayIcon className="size-3 fill-current" />
-                    </button>
-                    {onPreviewSegment &&
-                      ((segment.end - segment.start) / duration) * timelineWidth > 100 && (
-                        <button
-                          type="button"
-                          aria-label={t('dub.live_preview')}
-                          title={t('dub.live_preview')}
-                          disabled={Boolean(previewingId)}
-                          className="flex size-5 items-center justify-center rounded-sm bg-background/75 text-foreground shadow-sm hover:bg-background disabled:opacity-50"
-                          onPointerDown={(event) => event.stopPropagation()}
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            onPreviewSegment(segment);
-                          }}
-                        >
-                          {previewingId === segment.id ? (
-                            <LoaderCircleIcon className="size-3 animate-spin" />
-                          ) : (
-                            <HeadphonesIcon className="size-3" />
-                          )}
-                        </button>
-                      )}
-                  </span>
-                )}
-              {((segment.end - segment.start) / duration) * timelineWidth >= 24 && (
-                <span
-                  data-edge="end"
-                  aria-hidden="true"
-                  className="absolute inset-y-0 right-0 w-1.5 cursor-ew-resize bg-foreground/15"
-                />
-              )}
-            </div>
+          {fitted.map(({ id, start, end }) => (
+            <span
+              key={id}
+              aria-hidden="true"
+              data-fitted-cue={id}
+              className="pointer-events-none absolute bottom-0 z-[2] h-0.5 rounded-full bg-primary/80"
+              style={{ left: `${(start / duration) * 100}%`, width: `${((end - start) / duration) * 100}%` }}
+            />
           ))}
+          {painting.elementIndexes.map((index) => {
+            const segment = effective[index];
+            return (
+              <DubTimelineCue
+                key={segment.id}
+                segment={segment}
+                index={index}
+                total={effective.length}
+                duration={duration}
+                trackWidth={timelineWidth}
+                cueRef={(element) => {
+                  if (element) segmentRefs.current.set(segment.id, element);
+                  else segmentRefs.current.delete(segment.id);
+                }}
+                tabbable={focusId === segment.id || (!focusId && index === 0)}
+                selected={selectedId === segment.id}
+                editing={focusId === segment.id && editMode}
+                ready={Boolean(readyIds?.has(segment.id))}
+                issue={issueSeverities?.get(segment.id)}
+                overlap={overlaps.has(segment.id)}
+                canPlay={Boolean(canPlay && cueBounds(segment))}
+                canPreview={Boolean(
+                  onPreviewSegment &&
+                    segment.text.trim() &&
+                    (!auditionBlocked || readyIds?.has(segment.id)),
+                )}
+                previewing={previewingId === segment.id}
+                previewBusy={Boolean(previewingId)}
+                onSelect={() => selectAndFocus(segment.id)}
+                onPlay={() => playCue(segment)}
+                onPreview={() => onPreviewSegment?.(segment)}
+                onKeyDown={(event) => nudge(event, index)}
+                onFocus={() => setFocusId(segment.id)}
+                onBlur={(event) => {
+                  if (!event.currentTarget.parentElement?.contains(event.relatedTarget))
+                    setEditMode(false);
+                }}
+                onPointerDown={(event) => begin(event, index)}
+                onPointerMove={move}
+                onPointerUp={finish}
+                onPointerCancel={(event) => finish(event, false)}
+              />
+            );
+          })}
         </div>
       </div>
       <div className="mt-1 flex items-center justify-between font-mono text-[10px] text-muted-foreground tabular-nums">

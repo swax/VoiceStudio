@@ -24,6 +24,7 @@ import time
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from api.dependencies import consumer_generation, require_consumer_reads_admin_writes
 from typing import Optional
+from core.upload_copy import copy_upload
 from core.path_security import upload_suffix
 
 router = APIRouter(dependencies=[Depends(require_consumer_reads_admin_writes)])
@@ -65,7 +66,7 @@ async def transcribe_audio(
     """Transcribe an audio file to text.
 
     Args:
-        audio: The audio file to transcribe.
+        audio: The audio or video file to transcribe (a video's audio track is used).
         language: Optional language hint (not currently used; auto-detected).
         model: Whisper model size (legacy; ignored in dual-mode architecture).
         mode: 'fast' (default) uses MLX Turbo for speed; 'accurate' uses
@@ -109,6 +110,12 @@ async def transcribe_audio(
     tmp = tempfile.NamedTemporaryFile(delete=False, suffix=ext)
 
     def _cleanup_tmp() -> None:
+        # Close first: a copy that failed part-way leaves the handle open, and
+        # Windows cannot delete an open file.
+        try:
+            tmp.close()
+        except OSError:
+            pass
         try:
             os.unlink(tmp.name)
         except OSError:
@@ -117,9 +124,11 @@ async def transcribe_audio(
     # Set while a worker that reads the upload may outlive this request.
     defer_tmp_cleanup = False
     try:
-        content = await audio.read()
-        tmp.write(content)
-        tmp.close()
+        # Closed even when the copy fails: Windows cannot delete an open file.
+        try:
+            await copy_upload(audio, tmp)
+        finally:
+            tmp.close()
 
         requested_mode = (mode or "").strip().lower()
         use_accurate = requested_mode == "accurate"

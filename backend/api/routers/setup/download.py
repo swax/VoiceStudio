@@ -27,7 +27,7 @@ from core.failure import is_disk_full_error, is_hf_connectivity_error
 from core.path_security import UnsafePath, contained_child, safe_relative_path
 from services.hf_auth import token_for_endpoint
 from services.hf_revisions import revision_for
-from services.segmented_download import DownloadIntegrityError
+from services.segmented_download import AcceleratorUnavailable, DownloadIntegrityError
 from core.url_safety import UnsafeURLError
 from core.scrub import scrub_text
 from utils import hf_progress
@@ -601,8 +601,14 @@ def _segmented_retry_plan(exc: Exception, attempt: int, max_attempts: int) -> tu
     resume; falling through immediately would use a separate incomplete file.
     The penultimate attempt disables and retries, reserving the last attempt
     for the plain downloader. A terminal or non-transient failure hands over
-    immediately because no useful accelerator retry remains.
+    immediately because no useful accelerator retry remains, and so does a
+    network that cannot carry an address-pinned transfer at all (a fake-IP
+    VPN/proxy or a lookup that does not finish): retrying it only delays the
+    plain downloader, which uses the system resolver and proxy like the Hub
+    metadata requests that already succeeded.
     """
+    if isinstance(exc, AcceleratorUnavailable):
+        return True, False
     if not _is_retryable_download_error(exc) or attempt >= max_attempts:
         return True, False
     return attempt >= max_attempts - 1, True
@@ -1249,6 +1255,18 @@ def delete_model(repo_id: str):
     files it selected, so uninstalling one package never deletes another's.
     """
     model = next((m for m in KNOWN_MODELS if model_key(m) == repo_id), None)
+    if model is None:
+        # The catalogue is the ownership boundary. The HF cache is shared with
+        # every other tool on this machine, so accepting an arbitrary repo id
+        # here would delete models VoiceStudio never installed (and every cached
+        # revision of them) on the strength of one request.
+        raise HTTPException(
+            status_code=404,
+            detail=(
+                f"Model {repo_id!r} isn't in the VoiceStudio catalogue. Nothing to "
+                "delete — run POST /models/install first if you want a fresh download."
+            ),
+        )
     hf_progress.emit({
         "repo_id": repo_id,
         "filename": repo_id,
@@ -1256,7 +1274,7 @@ def delete_model(repo_id: str):
         "phase": "delete_start",
     })
     try:
-        if model is not None and shares_repo(model):
+        if shares_repo(model):
             freed = delete_package_files(model)
             if freed is None:
                 raise HTTPException(

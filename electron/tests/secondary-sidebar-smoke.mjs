@@ -10,6 +10,7 @@ const page = await browser.newPage();
 const baseUrl = process.env.VOICESTUDIO_UI_URL || "http://localhost:3912";
 await page.addInitScript(() => {
   localStorage.setItem("voicestudio.setup.complete.v1", "1");
+  localStorage.setItem("omni_transcriptions", JSON.stringify([{ id: 1, text: "Saved transcript", timestamp: "2026-01-01T12:00:00Z" }]));
 });
 try {
   for (const width of [1920, 1440, 960]) {
@@ -29,6 +30,13 @@ try {
       await page.waitForTimeout(100);
       const sideCandidates = page.locator("[data-slot=secondary-sidebar]");
       await sideCandidates.first().waitFor({ state: "attached" });
+      if (route === "dub") {
+        const switchProject = page.getByRole("button", { name: "Switch project", exact: true });
+        // Dubbing is kept alive between visits: it starts closed, then reopens as it was left.
+        const expanded = await switchProject.getAttribute("aria-expanded");
+        if (width === 1920) assert.equal(expanded, "false");
+        if (expanded === "false") await switchProject.click();
+      }
       await sideCandidates.first().getByRole("separator").waitFor({ state: "visible" });
       const compactMain = page.locator("[data-slot=compact-main-sidebar]");
       // A section with its own pane keeps navigation to the icon rail at every width.
@@ -82,9 +90,11 @@ try {
       await expandedMain.getByRole("button", { name: "Close" }).click();
       await compactMain.waitFor();
       await page.waitForFunction(() => {
-        const elements = document.querySelectorAll(
-          '[data-slot="secondary-sidebar"]',
-        );
+        // Count rendered sidebars only: a page kept alive (Dubbing) stays in the
+        // document, hidden, with its own sidebar.
+        const elements = [
+          ...document.querySelectorAll('[data-slot="secondary-sidebar"]'),
+        ].filter((element) => element.getClientRects().length > 0);
         return (
           elements.length === 1 &&
           elements[0].getBoundingClientRect().width >= 192
@@ -164,6 +174,10 @@ try {
   ]) {
     await page.goto(baseUrl + "/#/" + route);
     await page.locator("[data-slot=compact-main-sidebar]").waitFor();
+    if (route === "dub") {
+      const switchProject = page.getByRole("button", { name: "Switch project", exact: true });
+      if ((await switchProject.getAttribute("aria-expanded")) === "false") await switchProject.click();
+    }
     const side = page.locator("[data-slot=secondary-sidebar]").first();
     const narrowSide = await side.boundingBox();
     const primary = side.locator("xpath=following-sibling::*[1]");

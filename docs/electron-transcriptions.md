@@ -7,12 +7,16 @@
 > [migration guide](electron-migration.md).
 
 Open Transcriptions above the engine list, or through command search. Upload an
-audio file or start dictation, then stop recording to transcribe. The workspace
+audio or video file or start dictation, then stop recording to transcribe.
+Video uploads are decoded the same way as audio; a video without an audio track
+fails with the backend's explicit no-audio error. The workspace
 checks dictation readiness before recording/upload and again before transcription.
 When no model is active, the workspace offers an installed model first or the
 backend-recommended model to download after an explicit click. It shows install
 progress, supports cancellation, and unlocks recording/upload when ready. If the
 dictation engine is unavailable, use Settings > Models > Dictation to recover it.
+
+The history pane appears after the first saved transcript. When a search finds no matches, **Clear search** restores the history. Keyboard focus returns to the search field, or to the expand button when the pane is collapsed.
 
 Results use the existing Tauri `omni_transcriptions` history format, shared reader
 and writer, with the same newest-first 200-entry bound. Electron and Tauri have
@@ -35,9 +39,9 @@ as subtitle timings. Older saved results without that flag keep their text and
 history exports, but cannot export SRT; transcribe again with an engine that
 supplies real segment timings to create timed captions.
 
-The empty workspace now leads with Start dictation and Upload audio. History-only
-search/export/clear controls stay hidden until a transcription exists, and backend
-failures appear once with direct Retry and Dismiss actions.
+The empty workspace now leads with Start dictation and Upload audio or video.
+History-only search/export/clear controls stay hidden until a transcription exists,
+and backend failures appear once with direct Retry and Dismiss actions.
 
 Recordings use the existing capture/cleanup helpers. Playback uses Vidstack.
 A file transcription keeps running when you leave the workspace: only Cancel

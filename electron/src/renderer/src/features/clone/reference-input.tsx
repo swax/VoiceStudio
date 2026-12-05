@@ -25,7 +25,7 @@ type IngestFn = (file: File | null) => Promise<void>;
 export type AcceptReference = (file: File, durationSeconds: number | null) => void;
 
 async function checkClip(file: File): Promise<SetReferenceResult> {
-  const durationSeconds = await probeAudioDuration(file);
+  const durationSeconds = await probeAudioDuration(file, REF_HARD_MAX_SECONDS);
   return {
     ok: !(durationSeconds !== null && durationSeconds > REF_HARD_MAX_SECONDS),
     durationSeconds,
@@ -61,9 +61,13 @@ function useIngest(onAccept?: AcceptReference, sharedPick?: PickToken): IngestFn
     if (onAccept && result.ok) onAccept(file, result.durationSeconds);
     // An accepted long clip gets ReferenceUsageNote beside it instead: how
     // much of it the active engine really uses (#2281).
-    if (!result.ok) {
-      const duration = Math.round(result.durationSeconds ?? 0);
-      toast.error(t('tts_errors.too_long', { duration, max: REF_HARD_MAX_SECONDS }));
+    if (!result.ok && result.durationSeconds !== null) {
+      toast.error(
+        t('tts_errors.too_long', {
+          duration: Number(result.durationSeconds.toFixed(6)),
+          max: REF_HARD_MAX_SECONDS,
+        }),
+      );
     }
   };
 }
@@ -221,14 +225,16 @@ export function RecordZone({
         className={cn(
           'outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring',
           compact
-            ? cn(compactControl, 'hover:bg-muted/40')
+            ? cn(compactControl, 'group/record')
             : 'flex size-24 flex-col items-center justify-center gap-2 rounded-full bg-muted text-[length:var(--text-label)] font-medium text-muted-foreground hover:bg-destructive/10 hover:text-destructive',
         )}
       >
         <span
           className={cn(
             'shrink-0',
-            compact && 'grid size-9 place-items-center rounded-xl bg-primary/10 text-primary',
+            // Red like a record button, so it reads as the action it starts.
+            compact &&
+              'grid size-9 place-items-center rounded-full bg-destructive/12 text-destructive transition-colors group-hover/record:bg-destructive group-hover/record:text-white',
           )}
         >
           <MicIcon className={compact ? 'size-4' : 'size-5'} aria-hidden="true" />

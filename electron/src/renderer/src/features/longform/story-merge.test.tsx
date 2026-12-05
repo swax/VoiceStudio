@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render as renderUi, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import i18n from '@/i18n';
 
@@ -19,6 +19,19 @@ import {
   type Draft,
   type Line,
 } from './longform-session';
+
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import type { ReactElement, ReactNode } from 'react';
+
+// The voice list searches the gallery; keep it offline and pending here.
+vi.mock('@/lib/api/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/api/client')>()),
+  apiJson: vi.fn(() => new Promise(() => {})),
+}));
+function Queries({ children }: { children: ReactNode }) {
+  return <QueryClientProvider client={new QueryClient()}>{children}</QueryClientProvider>;
+}
+const render = (ui: ReactElement) => renderUi(ui, { wrapper: Queries });
 
 const profiles = [
   { id: 'actor', name: 'Ava' },
@@ -231,7 +244,8 @@ it('locks merging while the editor is busy and keeps the button keyboard focusab
   const draft = draftWith([line('first', 'First.'), line('second', 'Second.')]);
   editLongform('stories', draft);
   const view = render(<Editor disabled />);
-  expect(mergeButton()).toBeDisabled();
+  // Disabled but still focusable, so its tooltip can say why.
+  expect(mergeButton()).toHaveAttribute('aria-disabled', 'true');
   fireEvent.click(mergeButton());
   expect(longformSession.state.drafts.stories.lines).toEqual(draft.lines);
   view.rerender(<Editor />);
@@ -239,4 +253,33 @@ it('locks merging while the editor is busy and keeps the button keyboard focusab
   expect(mergeButton()).toHaveFocus();
   fireEvent.click(mergeButton(), { detail: 0 });
   expect(longformSession.state.drafts.stories.lines).toHaveLength(1);
+});
+
+
+it.each([
+  [false, true],
+  [true, false],
+  [true, true],
+  [false, false],
+])('preserves review marks when merging (%s, %s)', (firstMarked, nextMarked) => {
+  editLongform(
+    'stories',
+    draftWith([
+      line('first', 'First.', firstMarked ? { marked: true } : {}),
+      line('second', 'Second.', nextMarked ? { marked: true } : {}),
+    ]),
+  );
+  render(<Editor />);
+  fireEvent.click(mergeButton());
+
+  const expectedMark = firstMarked || nextMarked ? true : undefined;
+  expect(longformSession.state.drafts.stories.lines).toEqual([
+    line('first', 'First.\nSecond.', expectedMark ? { marked: true } : {}),
+  ]);
+  expect(screen.queryAllByRole('img', { name: i18n.t('stories.marked') })).toHaveLength(
+    expectedMark ? 1 : 0,
+  );
+  flushLongformSessionPersistence();
+  const saved = JSON.parse(localStorage.getItem('voicestudio.longform.v1')!).stories;
+  expect(saved.lines[0].marked).toBe(expectedMark);
 });

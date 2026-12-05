@@ -48,6 +48,11 @@ import { homeContributors } from './home-contributors-data';
 import { HOME_CONTRIBUTOR_SLOTS } from './home-contributors';
 import en from '@/i18n/locales/en.json';
 import { blankLongformDraft, longformSession } from '@/features/longform/longform-session';
+import {
+  clearDubInputFiles,
+  dubInputSelection,
+  setDubInputSelection,
+} from '@/features/dub/dub-input-selection';
 
 afterEach(() => {
   cleanup();
@@ -56,6 +61,7 @@ afterEach(() => {
   projects.takes = [];
   projects.dubs = [];
   projects.navigate.mockClear();
+  clearDubInputFiles();
   longformSession.setState((state) => ({ ...state, active: null }));
   vi.useRealTimers();
 });
@@ -81,6 +87,16 @@ it('links the Home community panel to Support, each current sponsor and the proj
     ...SPONSORS.map(({ name, url }) => [name, url]),
   ]) {
     expect(screen.getByRole('link', { name })).toHaveAttribute('href', url);
+  }
+});
+
+it('marks each project contact with its own icon', () => {
+  render(<HomePage />);
+  for (const name of ['support.sourceCode', 'support.join_discord', 'contact.email']) {
+    const link = screen.getByRole('link', { name });
+    // The brand or mail mark says where it goes; no generic external arrow beside it.
+    expect(link.querySelectorAll('svg')).toHaveLength(1);
+    expect(link.querySelector('svg')).toHaveAttribute('data-slot', 'contact-icon');
   }
 });
 
@@ -290,6 +306,20 @@ it('keeps the working draft and stays on Home when the project open is cancelled
   await waitFor(() => expect(screen.queryByText('projectActions.open')).toBeNull());
   expect(projects.navigate).not.toHaveBeenCalled();
   expect(longformSession.state.drafts.audiobook.script).toBe(before);
+});
+
+it('warns before a saved dub replaces staged input and keeps it if canceled', async () => {
+  projects.dubs = [{ id: 'saved', name: 'Saved dub', updated_at: 1735689600 }];
+  const media = new File(['audio'], 'new.wav', { type: 'audio/wav' });
+  setDubInputSelection({ media });
+  render(<HomePage />);
+  fireEvent.click(screen.getByRole('button', { name: /Saved dub/ }));
+  expect(await screen.findByText('projectActions.open_discard_inputs')).toBeInTheDocument();
+  expect(dubInputSelection.state.media).toBe(media);
+  fireEvent.click(screen.getByRole('button', { name: 'common.cancel' }));
+  await waitFor(() => expect(screen.queryByText('projectActions.open_discard_inputs')).toBeNull());
+  expect(dubInputSelection.state.media).toBe(media);
+  expect(projects.navigate).not.toHaveBeenCalled();
 });
 
 it('puts creation first for an empty library and keeps the credits below the workflows', () => {

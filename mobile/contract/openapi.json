@@ -1217,6 +1217,31 @@
     "title": "Body_dub_from_srt_dub_from_srt_post",
     "type": "object"
    },
+   "Body_dub_import_paired_srt_dub_import_paired_srt__job_id__post": {
+    "properties": {
+     "file": {
+      "contentMediaType": "application/octet-stream",
+      "title": "File",
+      "type": "string"
+     },
+     "target": {
+      "title": "Target",
+      "type": "string"
+     },
+     "translated": {
+      "contentMediaType": "application/octet-stream",
+      "title": "Translated",
+      "type": "string"
+     }
+    },
+    "required": [
+     "file",
+     "translated",
+     "target"
+    ],
+    "title": "Body_dub_import_paired_srt_dub_import_paired_srt__job_id__post",
+    "type": "object"
+   },
    "Body_dub_import_srt_dub_import_srt__job_id__post": {
     "properties": {
      "file": {
@@ -1288,6 +1313,18 @@
       "contentMediaType": "application/octet-stream",
       "title": "File",
       "type": "string"
+     },
+     "translated": {
+      "anyOf": [
+       {
+        "contentMediaType": "application/octet-stream",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Translated"
      }
     },
     "required": [
@@ -2688,8 +2725,33 @@
     "title": "DubAttachStemsRequest",
     "type": "object"
    },
+   "DubClipChoice": {
+    "properties": {
+     "revision": {
+      "title": "Revision",
+      "type": "integer"
+     },
+     "take": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Take"
+     }
+    },
+    "required": [
+     "revision",
+     "take"
+    ],
+    "title": "DubClipChoice",
+    "type": "object"
+   },
    "DubForkRequest": {
-    "description": "The id of the new job that shares the source job's media.",
+    "description": "The id of the new job that will share a prepared job's media.",
     "properties": {
      "job_id": {
       "maxLength": 64,
@@ -2703,6 +2765,36 @@
      "job_id"
     ],
     "title": "DubForkRequest",
+    "type": "object"
+   },
+   "DubForkResponse": {
+    "description": "The new job, the job it was forked from and the shared media's length.",
+    "properties": {
+     "duration": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Duration"
+     },
+     "forked_from": {
+      "title": "Forked From",
+      "type": "string"
+     },
+     "job_id": {
+      "title": "Job Id",
+      "type": "string"
+     }
+    },
+    "required": [
+     "job_id",
+     "forked_from"
+    ],
+    "title": "DubForkResponse",
     "type": "object"
    },
    "DubIngestUrlRequest": {
@@ -7569,6 +7661,26 @@
     ]
    }
   },
+  "/api/auth/whoami": {
+   "get": {
+    "description": "Report the caller's own resolved tier.\n\nThe capability document advertises the auth routes, and the 403 wording\nalready differs per tier, so a client can discover what it may do -- but\nonly by provoking an error on a real route. This answers the question\ndirectly for every tier, anonymous included, and echoes no credential.",
+    "operationId": "whoami_api_auth_whoami_get",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     }
+    },
+    "summary": "Whoami",
+    "tags": [
+     "auth"
+    ]
+   }
+  },
   "/api/auth/ws-ticket": {
    "post": {
     "operationId": "create_ws_ticket_api_auth_ws_ticket_post",
@@ -10682,6 +10794,56 @@
     "summary": "Use Archetype"
    }
   },
+  "/audio-peaks/{name}": {
+   "get": {
+    "description": "Waveform outline of a saved output (``buckets`` peaks, 0-100).\n\nLets the Stories timeline draw a long render's waveform without the\nbrowser downloading and decoding the whole file. Cached per file\nversion, so redrawing at another zoom is instant.",
+    "operationId": "audio_peaks_audio_peaks__name__get",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "name",
+      "required": true,
+      "schema": {
+       "title": "Name",
+       "type": "string"
+      }
+     },
+     {
+      "in": "query",
+      "name": "buckets",
+      "required": false,
+      "schema": {
+       "default": 2000,
+       "maximum": 20000,
+       "minimum": 1,
+       "title": "Buckets",
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Audio Peaks"
+   }
+  },
   "/audio/{audio_id}.mp3": {
    "get": {
     "description": "Serve the same render as /audio/<id>.wav, encoded as MP3 for export.\n\nUnlike Ogg/Opus this is a one-shot download, so it is not cached.",
@@ -12780,6 +12942,183 @@
     "summary": "Dub Cleanup Segments"
    }
   },
+  "/dub/clip-takes/{job_id}/{lang}/{cue}": {
+   "get": {
+    "operationId": "dub_clip_choices_dub_clip_takes__job_id___lang___cue__get",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "job_id",
+      "required": true,
+      "schema": {
+       "title": "Job Id",
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "lang",
+      "required": true,
+      "schema": {
+       "title": "Lang",
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "cue",
+      "required": true,
+      "schema": {
+       "title": "Cue",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Dub Clip Choices"
+   },
+   "put": {
+    "operationId": "dub_choose_clip_dub_clip_takes__job_id___lang___cue__put",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "job_id",
+      "required": true,
+      "schema": {
+       "title": "Job Id",
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "lang",
+      "required": true,
+      "schema": {
+       "title": "Lang",
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "cue",
+      "required": true,
+      "schema": {
+       "title": "Cue",
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/DubClipChoice"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Dub Choose Clip"
+   }
+  },
+  "/dub/clip-takes/{job_id}/{lang}/{cue}/{take}": {
+   "get": {
+    "operationId": "dub_clip_audio_dub_clip_takes__job_id___lang___cue___take__get",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "job_id",
+      "required": true,
+      "schema": {
+       "title": "Job Id",
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "lang",
+      "required": true,
+      "schema": {
+       "title": "Lang",
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "cue",
+      "required": true,
+      "schema": {
+       "title": "Cue",
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "take",
+      "required": true,
+      "schema": {
+       "title": "Take",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Dub Clip Audio"
+   }
+  },
   "/dub/download-audio/{job_id}": {
    "get": {
     "operationId": "dub_download_audio_dub_download_audio__job_id__get",
@@ -13504,7 +13843,7 @@
   },
   "/dub/fork/{job_id}": {
    "post": {
-    "description": "A new job over this job's media (hard-linked where the volume allows),\nto render the same audio again in another voice without uploading,\nextracting or separating it again. Transcription and render state stay\nwith the source job.",
+    "description": "Create a new dubbing job over a prepared job's media.\n\nThe new job shares the source's video, audio and stems (hard-linked where\nthe volume allows) and starts with no transcript or renders of its own.",
     "operationId": "dub_fork_dub_fork__job_id__post",
     "parameters": [
      {
@@ -13531,7 +13870,9 @@
      "200": {
       "content": {
        "application/json": {
-        "schema": {}
+        "schema": {
+         "$ref": "#/components/schemas/DubForkResponse"
+        }
        }
       },
       "description": "Successful Response"
@@ -13726,6 +14067,54 @@
      }
     },
     "summary": "Delete Single Dub History"
+   }
+  },
+  "/dub/import-paired-srt/{job_id}": {
+   "post": {
+    "description": "Import corresponding source and translated cues against prepared media.",
+    "operationId": "dub_import_paired_srt_dub_import_paired_srt__job_id__post",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "job_id",
+      "required": true,
+      "schema": {
+       "title": "Job Id",
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "multipart/form-data": {
+       "schema": {
+        "$ref": "#/components/schemas/Body_dub_import_paired_srt_dub_import_paired_srt__job_id__post"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Dub Import Paired Srt"
    }
   },
   "/dub/import-srt/{job_id}": {
@@ -22931,6 +23320,23 @@
     "summary": "Network Enable"
    }
   },
+  "/system/network/rotate-pin": {
+   "post": {
+    "description": "Issue a new share PIN without closing the listener (see network_share.rotate_pin).",
+    "operationId": "network_rotate_pin_system_network_rotate_pin_post",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     }
+    },
+    "summary": "Network Rotate Pin"
+   }
+  },
   "/system/network/state": {
    "get": {
     "operationId": "network_state_system_network_state_get",
@@ -23409,7 +23815,7 @@
   },
   "/transcribe": {
    "post": {
-    "description": "Transcribe an audio file to text.\n\nArgs:\n    audio: The audio file to transcribe.\n    language: Optional language hint (not currently used; auto-detected).\n    model: Whisper model size (legacy; ignored in dual-mode architecture).\n    mode: 'fast' (default) uses MLX Turbo for speed; 'accurate' uses\n          the selected ASR engine with word-level timing. 'reference' uses\n          the selected ASR engine without word-level timing.\n    refine: Opt-in local-LLM cleanup of the final text (disfluencies,\n          self-corrections, punctuation) \u2014 same pipeline the live\n          dictation socket uses. Off by default so MCP/CLI callers don't\n          pay LLM latency unless they ask; honours the user's\n          Settings \u2192 Dictation-refinement config and silently passes\n          through when no LLM backend is configured. The raw ``text``\n          is always returned; ``refined_text`` is added only when the\n          LLM actually changed something.\n    dictation: Opt-in flag for hotkey-dictation callers. When true, the\n          saved vocabulary hint is passed to engines that accept a\n          prompt. Off by default (file transcription, MCP/CLI stay\n          unbiased) and ignored in 'reference' mode.\n\n    diarize: Opt-in speaker identification ('accurate' mode only, which\n          is the mode with segment timings). Each segment gains a\n          ``speaker`` label and the response a ``speakers`` list. If the\n          diarization model is missing or fails, the transcript is still\n          returned with a ``diarization_error`` code and no labels.\n    num_speakers: Optional exact speaker count hint for diarization.\n\nReturns:\n    {\n        \"text\": \"full transcription\",\n        \"refined_text\": \"cleaned text\",   # only when refine=true changed it\n        \"segments\": [ {\"start\": 0.0, \"end\": 1.5, \"text\": \"...\"}, ... ],\n        \"language\": \"en\",\n        \"duration_s\": 4.2,\n        \"transcription_time_s\": 0.8,\n        \"engine\": \"mlx-whisper\"\n    }",
+    "description": "Transcribe an audio file to text.\n\nArgs:\n    audio: The audio or video file to transcribe (a video's audio track is used).\n    language: Optional language hint (not currently used; auto-detected).\n    model: Whisper model size (legacy; ignored in dual-mode architecture).\n    mode: 'fast' (default) uses MLX Turbo for speed; 'accurate' uses\n          the selected ASR engine with word-level timing. 'reference' uses\n          the selected ASR engine without word-level timing.\n    refine: Opt-in local-LLM cleanup of the final text (disfluencies,\n          self-corrections, punctuation) \u2014 same pipeline the live\n          dictation socket uses. Off by default so MCP/CLI callers don't\n          pay LLM latency unless they ask; honours the user's\n          Settings \u2192 Dictation-refinement config and silently passes\n          through when no LLM backend is configured. The raw ``text``\n          is always returned; ``refined_text`` is added only when the\n          LLM actually changed something.\n    dictation: Opt-in flag for hotkey-dictation callers. When true, the\n          saved vocabulary hint is passed to engines that accept a\n          prompt. Off by default (file transcription, MCP/CLI stay\n          unbiased) and ignored in 'reference' mode.\n\n    diarize: Opt-in speaker identification ('accurate' mode only, which\n          is the mode with segment timings). Each segment gains a\n          ``speaker`` label and the response a ``speakers`` list. If the\n          diarization model is missing or fails, the transcript is still\n          returned with a ``diarization_error`` code and no labels.\n    num_speakers: Optional exact speaker count hint for diarization.\n\nReturns:\n    {\n        \"text\": \"full transcription\",\n        \"refined_text\": \"cleaned text\",   # only when refine=true changed it\n        \"segments\": [ {\"start\": 0.0, \"end\": 1.5, \"text\": \"...\"}, ... ],\n        \"language\": \"en\",\n        \"duration_s\": 4.2,\n        \"transcription_time_s\": 0.8,\n        \"engine\": \"mlx-whisper\"\n    }",
     "operationId": "transcribe_audio_transcribe_post",
     "requestBody": {
      "content": {

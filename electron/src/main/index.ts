@@ -31,6 +31,13 @@ import { assertTrustedMainFrame, registerIpc, wireWindowMaximizeEvents } from '.
 import { APP_ORIGIN, installAppProtocol, registerAppScheme } from './protocol';
 import { electronProxyPort, startDevBackendProxy } from './dev-backend-proxy';
 import { DesktopUpdater, registerUpdateIpc } from './updater';
+import {
+  busyForQuit,
+  createQuitGuard,
+  DEFAULT_QUIT_GUARD_LABELS,
+  parseQuitGuardLabels,
+  type QuitGuardLabels,
+} from './quit-guard';
 import { scheduleUpdateChecks } from './update-schedule';
 import { registerRepairAgents } from './repair-agents';
 import { installRendererPermissions } from './media-permissions';
@@ -112,6 +119,9 @@ let diagnostics: DiagnosticReports | null = null;
 // False for quits that must not install a downloaded update: a relaunch, or
 // the uninstall exit. Read when the updater is torn down.
 let installUpdateOnQuit = true;
+// An update the user chose to install now: they were already asked about running work.
+let updateInstalling: () => boolean = () => false;
+let quitGuardLabels: QuitGuardLabels = DEFAULT_QUIT_GUARD_LABELS;
 
 // A terminal command starts the app without a window (`--voicestudio-background`); the
 // window then opens on demand in this same process (see ./headless.ts).
@@ -247,6 +257,9 @@ async function tearDownNativeResources(): Promise<void> {
 
 function beginOrderlyQuit(flushPersistence = true): Promise<void> {
   if (quitPreparation) return quitPreparation;
+  // An installer asks the app to close and force-kills it shortly after: an
+  // orderly quit is not a crash even if the renderer flush outlasts that.
+  diagnostics?.endSession();
   quitPreparation = (async () => {
     if (flushPersistence) await flushRendererPersistence();
     const teardown = tearDownNativeResources();
@@ -263,6 +276,53 @@ function beginOrderlyQuit(flushPersistence = true): Promise<void> {
     app.quit();
   })();
   return quitPreparation;
+}
+
+const confirmQuitWithRunningWork = createQuitGuard({
+  readBusy: async () => {
+    const backend = supervisor;
+    if (!backend || !['ready', 'unresponsive'].includes(backend.status.stage)) return [];
+    const activity = await readBackendActivity(backend);
+    return activity ? busyForQuit(activity) : null;
+  },
+  confirm: async () => {
+    const labels = quitGuardLabels;
+    const options: Electron.MessageBoxOptions = {
+      type: 'warning',
+      title: labels.title,
+      message: labels.message,
+      detail: labels.detail,
+      buttons: [labels.keep, labels.quit],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    };
+    const owner = isLiveWindow(mainWindow) ? mainWindow : null;
+    if (owner && !owner.isVisible()) owner.show();
+    const { response } = owner
+      ? await dialog.showMessageBox(owner, options)
+      : await dialog.showMessageBox(options);
+    return response === 1;
+  },
+});
+
+/**
+ * A quit the user asked for (Cmd+Q, the tray, closing the last window). It
+ * asks first when the engine is running work; quits from an OS shutdown, an
+ * update install the user already confirmed, or one already under way do not.
+ */
+function requestUserQuit(): void {
+  if (quitPreparation || sessionEnding || updateInstalling()) {
+    observeMainProcessTask(beginOrderlyQuit(), mainErrors, 'Orderly quit');
+    return;
+  }
+  observeMainProcessTask(
+    (async () => {
+      if (await confirmQuitWithRunningWork()) await beginOrderlyQuit();
+    })(),
+    mainErrors,
+    'Orderly quit',
+  );
 }
 
 function brandIconPath(file: string): string {
@@ -291,6 +351,13 @@ ipcMain.handle('app:set-close-to-tray', (event, enabled: unknown) => {
   saveCloseToTray(app.getPath('userData'), enabled);
   closeToTray = enabled;
   return closeToTray;
+});
+
+ipcMain.handle('app:set-quit-guard-labels', (event, raw: unknown) => {
+  assertTrustedMainFrame(event, mainWindow);
+  const labels = parseQuitGuardLabels(raw);
+  if (!labels) throw new Error('Invalid quit dialog labels');
+  quitGuardLabels = labels;
 });
 
 ipcMain.handle(
@@ -337,8 +404,11 @@ function createWindow(): BrowserWindow {
     publishDiscovery();
   });
   win.on('session-end', () => {
-    // Windows is logging off or shutting down: never hide the window instead.
+    // Windows is logging off, shutting down or restarting: never hide the
+    // window instead. Windows may end the process as soon as this returns,
+    // before the orderly quit runs, so retire the crash marker now.
     sessionEnding = true;
+    diagnostics?.endSession();
   });
   win.on('close', (event) => {
     const action = decideWindowClose({
@@ -352,7 +422,7 @@ function createWindow(): BrowserWindow {
     if (action === 'allow') return;
     event.preventDefault();
     if (action === 'quit') {
-      observeMainProcessTask(beginOrderlyQuit(), mainErrors, 'Orderly quit');
+      requestUserQuit();
       return;
     }
     if (action === 'hide') {
@@ -647,6 +717,7 @@ if (singleInstance && !app.requestSingleInstanceLock()) {
         'Backend startup',
       );
       const updater = new DesktopUpdater();
+      updateInstalling = () => updater.installingUpdate;
       const closeUpdateIpc = registerUpdateIpc(
         updater,
         () => mainWindow,
@@ -740,6 +811,6 @@ if (singleInstance && !app.requestSingleInstanceLock()) {
   app.on('before-quit', (event) => {
     if (quitting) return;
     event.preventDefault();
-    observeMainProcessTask(beginOrderlyQuit(), mainErrors, 'Orderly quit');
+    requestUserQuit();
   });
 }

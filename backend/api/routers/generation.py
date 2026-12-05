@@ -11,6 +11,7 @@ import logging
 from collections import OrderedDict
 import weakref
 
+from core.upload_copy import copy_upload
 from core.render_trace import timed as _render_timed
 import threading
 import traceback
@@ -172,6 +173,47 @@ async def generated_ogg_opus(audio_id: str, request: Request):
                     _ogg_cache_bytes += len(encoded)
     return Response(encoded, media_type="audio/ogg")
 
+
+
+_peaks_cache: "OrderedDict[tuple, dict]" = OrderedDict()
+_PEAKS_CACHE_ENTRIES = 16
+
+
+# Decoding a render is real work (an ffmpeg pass over the whole file), so the
+# outline needs the same consumer tier that generates audio, not an open read.
+@router.get(
+    "/audio-peaks/{name}",
+    dependencies=[Depends(reject_cross_site_get), Depends(require_consumer)],
+)
+async def audio_peaks(name: str, buckets: int = Query(2000, ge=1, le=20000)):
+    """Waveform outline of a saved output (``buckets`` peaks, 0-100).
+
+    Lets the Stories timeline draw a long render's waveform without the
+    browser downloading and decoding the whole file. Cached per file
+    version, so redrawing at another zoom is instant."""
+    path = _safe_output_path(name)
+    if path is None or not os.path.isfile(path):
+        raise HTTPException(status_code=404, detail="Audio file not found")
+    stat = os.stat(path)
+    key = (path, stat.st_mtime_ns, stat.st_size, buckets)
+    cached = _peaks_cache.get(key)
+    if cached is not None:
+        _peaks_cache.move_to_end(key)
+        return cached
+    from services.audio_io import audio_peaks as read_peaks
+    try:
+        result = await read_peaks(path, buckets)
+    except asyncio.TimeoutError as exc:
+        raise HTTPException(
+            status_code=503, detail="Reading the waveform timed out; try again later"
+        ) from exc
+    except RuntimeError as exc:
+        logger.warning("Waveform peaks failed: %s", log_safe(exc))
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    _peaks_cache[key] = result
+    while len(_peaks_cache) > _PEAKS_CACHE_ENTRIES:
+        _peaks_cache.popitem(last=False)
+    return result
 
 
 @router.get(
@@ -728,18 +770,40 @@ def _render_with_pauses(gen_span, segments, sample_rate, *, trim_spans=False,
     return torch.cat(fill_gaps(items, sample_rate, pause_fill), dim=-1)
 
 
-def _plan_generate(text, joins, effect_preset):
+def _span_duration(segments, duration, chunk_index=None, speed_factor=None):
+    """The explicit ``duration`` a span render passes to the engine, or None.
+
+    An overall duration cannot be split across spans, so only a take that is
+    one span, rendered unsplit at the take's own speed, keeps it.
+    """
+    if not duration or len(segments) != 1 or chunk_index is not None:
+        return None
+    factor = segments[0][2] if len(segments[0]) > 2 else None
+    return duration if speed_factor is None and factor is None else None
+
+
+def _plan_generate(text, joins, effect_preset, duration=None, max_chunk_chars=0):
     """Plan a Generate render: ``(segments, use_span_renderer, trim_spans)``.
 
     ``joins`` is a :class:`services.generate_markup.JoinOptions` or None.
     Trim engine silence trims every span even for the raw preset; otherwise
-    spans are trimmed whenever the whole take would be.
+    spans are trimmed whenever the whole take would be, and a span that
+    carries the explicit duration keeps its edges like plain text does (#4562).
     """
     from services.generate_markup import needs_span_render, plan_spans
 
     segments = plan_spans(text, joins)
     use_spans = needs_span_render(segments, joins, text)
-    trim_spans = bool(joins and joins.trim_engine_silence) or _wants_edge_trim(effect_preset)
+    span_duration = _span_duration(segments, duration)
+    if span_duration and max_chunk_chars > 0:
+        from services.chunked_tts import split_text_into_chunks
+
+        # A span the renderer splits sends no duration to any chunk, so it
+        # is trimmed like any other (same split _render_with_pauses makes).
+        if len(split_text_into_chunks(segments[0][0], max_chunk_chars)) > 1:
+            span_duration = None
+    trim_spans = bool(joins and joins.trim_engine_silence) or _wants_edge_trim(
+        effect_preset, span_duration)
     return segments, use_spans, trim_spans
 
 
@@ -1402,14 +1466,14 @@ def _run_inference(
         # opt-in paragraph gaps: split the text and stitch silence
         # between independently-synthesized spans. Plain text with default
         # joins takes the unchanged single-shot path below.
-        segments, has_pause, trim_spans = _plan_generate(text, joins, effect_preset)
-
         from services.chunked_tts import (
             DEFAULT_CROSSFADE_MS, DEFAULT_MAX_CHUNK_CHARS,
             concatenate_audio_chunks, split_text_into_chunks,
         )
         _max_chars = DEFAULT_MAX_CHUNK_CHARS if max_chunk_chars is None else max_chunk_chars
         _xfade_ms = DEFAULT_CROSSFADE_MS if crossfade_ms is None else crossfade_ms
+        segments, has_pause, trim_spans = _plan_generate(
+            text, joins, effect_preset, duration, _max_chars)
 
         if has_pause:
             def _gen_span(span_text, chunk_index=None, speed_factor=None):
@@ -1417,8 +1481,7 @@ def _run_inference(
                 # it only applies to a take that is one unsplit span. Every
                 # span and chunk restarts from the take's seed (#3730).
                 seed_engine_call(used_seed)
-                span_duration = duration if (len(segments) == 1 and chunk_index is None
-                                             and speed_factor is None) else None
+                span_duration = _span_duration(segments, duration, chunk_index, speed_factor)
                 return _gen(span_text, span_duration, _span_speed(speed, speed_factor))[0]
             audio_out = _render_with_pauses(
                 _gen_span, segments, sr, trim_spans=trim_spans,
@@ -1518,14 +1581,14 @@ def _run_backend_inference(
 
         # Inline [pause Nms] markers (issue #276), SSML-lite tags and the
         # opt-in gaps work for every engine — the silence stitching is model-free.
-        segments, has_pause, trim_spans = _plan_generate(text, joins, effect_preset)
-
         from services.chunked_tts import (
             DEFAULT_CROSSFADE_MS, DEFAULT_MAX_CHUNK_CHARS,
             concatenate_audio_chunks, split_text_into_chunks,
         )
         _max_chars = DEFAULT_MAX_CHUNK_CHARS if max_chunk_chars is None else max_chunk_chars
         _xfade_ms = DEFAULT_CROSSFADE_MS if crossfade_ms is None else crossfade_ms
+        segments, has_pause, trim_spans = _plan_generate(
+            text, joins, effect_preset, duration, _max_chars)
 
         if has_pause:
             def _gen_span(span_text, chunk_index=None, speed_factor=None):
@@ -1535,8 +1598,7 @@ def _run_backend_inference(
                 # that accept one on every call, not only the first (#3730).
                 span_kwargs = {**gen_kwargs, **seed_engine_call(used_seed, backend)}
                 span_kwargs["speed"] = _span_speed(speed, speed_factor)
-                span_duration = duration if (len(segments) == 1 and chunk_index is None
-                                             and speed_factor is None) else None
+                span_duration = _span_duration(segments, duration, chunk_index, speed_factor)
                 return trace_call("synthesis", backend.generate, span_text,
                                   duration=span_duration, **span_kwargs)
             audio_out = _render_with_pauses(
@@ -2058,6 +2120,8 @@ async def generate_speech(
     sampling_defaults = tts_defaults(engine_id)
     try:
         backend_cls = get_backend_class(engine_id)
+        from core.api_activity import update_current
+        update_current(stage="queued", engine=backend_cls.id)
     except ValueError:
         raise HTTPException(
             status_code=400,
@@ -2164,7 +2228,7 @@ async def generate_speech(
         _model = await get_model()
     else:
         try:
-            ok, msg = backend_cls.is_available()
+            ok, msg = await asyncio.to_thread(backend_cls.is_available)
         except Exception as exc:
             ok, msg = False, f"{type(exc).__name__}: {exc}"
         if not ok:
@@ -2314,7 +2378,7 @@ async def generate_speech(
         try:
             suffix = _ref_upload_suffix(ref_audio.filename)
             with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as f:
-                f.write(await ref_audio.read())
+                await copy_upload(ref_audio, f)
                 ref_audio_path = f.name
                 cleanup_ref = True
                 ref_lease = _TempReferenceLease(ref_audio_path)
@@ -2476,7 +2540,7 @@ async def generate_speech(
     if stream:
         from services.chunked_tts import split_text_into_chunks
 
-        _segments, _has_pause, _ = _plan_generate(text, joins, effect_preset)
+        _segments, _has_pause, _ = _plan_generate(text, joins, effect_preset, duration)
         _text_chunks = [] if _has_pause else split_text_into_chunks(text, max_chunk_chars)
         # #1330 — see the non-streaming path: chunks the engine rendered to
         # nothing land here so the stream can say the take is missing text
@@ -2577,6 +2641,9 @@ async def generate_speech(
 
             def _line(obj) -> bytes:
                 """Encode one streaming synthesis event as a compact NDJSON line."""
+                if obj.get("type") == "error":
+                    from core.api_activity import mark_error_current
+                    mark_error_current()
                 return (json.dumps(obj, separators=(",", ":")) + "\n").encode("utf-8")
 
             try:

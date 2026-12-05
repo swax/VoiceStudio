@@ -44,6 +44,10 @@ const IntegrationsPage = lazyRouteComponent(
   () => import('@/features/integrations/integrations-page'),
   'IntegrationsPage',
 );
+const ApiActivityPage = lazyRouteComponent(
+  () => import('@/features/api-activity/api-activity-page'),
+  'ApiActivityPage',
+);
 const IntegrationDetailPage = lazyRouteComponent(
   () => import('@/features/integrations/integration-detail-page'),
   'IntegrationDetailPage',
@@ -53,6 +57,56 @@ const SettingsPage = lazyRouteComponent(
   'SettingsPage',
 );
 const ProPage = lazyRouteComponent(() => import('@/features/pro/pro-page'), 'ProPage');
+const SavedVoicesPage = lazyRouteComponent(
+  () => import('@/features/clone/saved-voices-page'),
+  'SavedVoicesPage',
+);
+
+export const PAGES = [
+  HomePage,
+  ClonePage,
+  DubPage,
+  StoriesPage,
+  AudiobookPage,
+  DesignPage,
+  SavedVoicesPage,
+  TranscriptionsPage,
+  ProjectsPage,
+  BatchPage,
+  GalleryPage,
+  WorkflowsPage,
+  CallsPage,
+  ToolsPage,
+  IntegrationsPage,
+  IntegrationDetailPage,
+  ApiActivityPage,
+  SettingsPage,
+  ProPage,
+];
+
+/**
+ * Loads every page's code, one module per idle period, so the first visit to a
+ * page renders at once instead of waiting on its chunk. A failed load is left
+ * for the visit itself, which retries and reports through the route.
+ */
+let preloading = false;
+export function preloadPagesWhenIdle(pages: readonly { preload?: () => unknown }[] = PAGES) {
+  if (preloading) return;
+  preloading = true;
+  let index = 0;
+  const idle = (run: () => void) =>
+    typeof requestIdleCallback === 'function'
+      ? requestIdleCallback(run, { timeout: 4000 })
+      : window.setTimeout(run, 200);
+  const next = () => {
+    const page = pages[index++];
+    if (!page) return;
+    Promise.resolve(page.preload?.())
+      .catch(() => undefined)
+      .finally(() => idle(next));
+  };
+  idle(next);
+}
 
 export const rootRoute = createRootRoute({ component: AppShell });
 
@@ -65,10 +119,7 @@ export const indexRoute = createRoute({
 export const savedVoicesRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/personas',
-  component: lazyRouteComponent(
-    () => import('@/features/clone/saved-voices-page'),
-    'SavedVoicesPage',
-  ),
+  component: SavedVoicesPage,
 });
 
 export const cloneRoute = createRoute({
@@ -167,6 +218,11 @@ export const integrationsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/integrations',
   component: IntegrationsPage,
+});
+export const apiActivityRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/api-activity',
+  component: ApiActivityPage,
 });
 export const integrationDetailRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -310,6 +366,7 @@ export const routeTree = rootRoute.addChildren([
   callsRoute,
   workflowsRoute,
   integrationsRoute,
+  apiActivityRoute,
   integrationDetailRoute,
   batchRoute,
   galleryRoute,

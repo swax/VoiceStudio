@@ -1,11 +1,19 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import type { HTMLAttributes } from 'react';
 
+/**
+ * Last measured space per pane. A page that remounts (every navigation) starts
+ * from it, so the first layout measurement matches and React skips the second
+ * render of the whole page that a placeholder width forced.
+ */
+const lastAvailable = new Map<string, number>();
+
 export function usePaneResize({
   storageKey,
   side,
   minimum = 280,
   initial = 360,
+  initialFraction,
   maximum = Infinity,
   reserve = 320,
   enabled = true,
@@ -14,22 +22,25 @@ export function usePaneResize({
   side: 'left' | 'right';
   minimum?: number;
   initial?: number;
+  initialFraction?: number;
   maximum?: number;
   reserve?: number;
   enabled?: boolean;
 }) {
   const host = useRef<HTMLElement>(null);
   const drag = useRef<{ x: number; width: number } | null>(null);
-  const [limit, setLimit] = useState(initial);
-  const [preferred, setPreferred] = useState(() => {
+  const [available, setAvailable] = useState(() => lastAvailable.get(storageKey) ?? initial + reserve);
+  const limit = Math.max(minimum, Math.min(maximum, available - reserve));
+  const defaultWidth = initialFraction ? Math.round(available * initialFraction) : initial;
+  const [preferred, setPreferred] = useState<number | undefined>(() => {
     try {
       const width = Number(localStorage.getItem(storageKey));
-      return Number.isFinite(width) && width >= minimum ? width : initial;
+      return Number.isFinite(width) && width >= minimum ? width : undefined;
     } catch {
-      return initial;
+      return undefined;
     }
   });
-  const width = Math.max(minimum, Math.min(preferred, limit));
+  const width = Math.max(minimum, Math.min(preferred ?? defaultWidth, limit));
   useLayoutEffect(() => {
     let parent = host.current?.parentElement ?? null;
     while (
@@ -38,18 +49,28 @@ export function usePaneResize({
     )
       parent = parent.parentElement;
     if (!enabled || !parent) return;
-    const measure = () =>
-      setLimit(Math.max(minimum, Math.min(maximum, parent.clientWidth - reserve)));
+    const measure = () => {
+      lastAvailable.set(storageKey, parent.clientWidth);
+      setAvailable(parent.clientWidth);
+    };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(parent);
     return () => observer.disconnect();
-  }, [enabled, maximum, minimum, reserve]);
+  }, [enabled, maximum, minimum, reserve, storageKey]);
   const resize = (value: number) => {
     const next = Math.max(minimum, Math.min(value, limit));
     setPreferred(next);
     try {
       localStorage.setItem(storageKey, String(next));
+    } catch {
+      /* Session layout remains usable. */
+    }
+  };
+  const reset = () => {
+    setPreferred(undefined);
+    try {
+      localStorage.removeItem(storageKey);
     } catch {
       /* Session layout remains usable. */
     }
@@ -61,6 +82,7 @@ export function usePaneResize({
     'aria-valuemin': minimum,
     'aria-valuemax': limit,
     'aria-valuenow': width,
+    'aria-keyshortcuts': 'Home',
     onPointerDown: (event) => {
       if (event.button !== 0) return;
       event.preventDefault();
@@ -82,11 +104,15 @@ export function usePaneResize({
     onLostPointerCapture: () => {
       drag.current = null;
     },
-    onDoubleClick: () => resize(initial),
+    onDoubleClick: reset,
     onKeyDown: (event) => {
       if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
         event.preventDefault();
         resize(width + (event.key === 'ArrowRight' ? 20 : -20) * (side === 'left' ? 1 : -1));
+      }
+      if (event.key === 'Home') {
+        event.preventDefault();
+        reset();
       }
     },
   };

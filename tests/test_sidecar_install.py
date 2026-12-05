@@ -55,7 +55,23 @@ def _clean_state(monkeypatch, tmp_path):
     for spec in si.SPECS.values():
         monkeypatch.setenv(spec.env_var, "")
         monkeypatch.delenv(spec.env_var)
+    # No test reaches the Hub: the revision's file list is unavailable unless a
+    # test supplies one, so weights checks fall back to the size floor.
+    _hub_lists(monkeypatch, None)
     yield
+
+
+def _hub_lists(monkeypatch, files):
+    """The Hub's file list for every revision: ``[(name, size)]``, or None for offline."""
+    import huggingface_hub
+    from huggingface_hub.hf_api import RepoFile
+
+    def list_repo_tree(self, repo_id, **_kwargs):
+        if files is None:
+            raise OSError("offline in tests")
+        return [RepoFile(path=name, size=size, oid="0" * 40) for name, size in files]
+
+    monkeypatch.setattr(huggingface_hub.HfApi, "list_repo_tree", list_repo_tree)
 
 
 def _mk_spec(**over) -> si.SidecarSpec:
@@ -77,6 +93,13 @@ def _mk_spec(**over) -> si.SidecarSpec:
     )
     defaults.update(over)
     return si.SidecarSpec(**defaults)
+
+
+def _mock_subprocess_run(monkeypatch, run):
+    # Keep media-tool background probes on the real subprocess module.
+    patched = SimpleNamespace(**vars(si.subprocess))
+    patched.run = run
+    monkeypatch.setattr(si, "subprocess", patched)
 
 
 def _fake_run_logged(created: list):
@@ -681,6 +704,115 @@ def test_weights_step_downloads_via_endpoint_autoselect(monkeypatch):
     assert si._weights_present(spec)
 
 
+def _fake_hub(monkeypatch, plan, write):
+    """A Hub that lists *plan* ``[(name, size)]`` and whose transfer calls *write*."""
+    import huggingface_hub
+
+    _hub_lists(monkeypatch, plan)
+
+    def fake_snapshot_download(**kwargs):
+        Path(kwargs["local_dir"]).mkdir(parents=True, exist_ok=True)
+        write(Path(kwargs["local_dir"]))
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", fake_snapshot_download)
+    from services import endpoint_race
+    monkeypatch.setattr(endpoint_race, "effective_endpoint", lambda: None)
+    monkeypatch.setattr("services.token_resolver.resolve", lambda: None)
+
+
+def test_a_partial_multishard_download_is_never_marked_complete(monkeypatch):
+    """The Hub's own file list decides, not a 5 MB floor.
+
+    snapshot_download can return an already-incomplete snapshot instead of
+    raising (a metadata timeout). Marking that complete made the engine report
+    already_installed forever, so the documented "re-run to resume" never ran and
+    the model failed at load with a missing shard.
+    """
+    spec = _mk_spec(weights_repo_id="Example/Weights", weights_revision="rev-1")
+    wdir = si.managed_checkout(spec) / spec.weights_subdir
+    plan = [
+        ("config.yaml", 12),
+        ("shard-1.safetensors", 6 * 1024 * 1024),
+        ("shard-2.safetensors", 6 * 1024 * 1024),
+    ]
+
+    def write(directory: Path) -> None:
+        (directory / "config.yaml").write_bytes(b"model: fake\n")
+        # One finished shard clears the old floor; the second never arrived.
+        (directory / "shard-1.safetensors").write_bytes(b"\0" * (6 * 1024 * 1024))
+
+    _fake_hub(monkeypatch, plan, write)
+    job = si._new_job(spec.engine_id)
+    si._job_step(job, "fetch_weights")["state"] = "running"
+
+    with pytest.raises(si._StepError, match="interrupted"):
+        si._step_fetch_weights(spec, job)
+    assert not (wdir / si._WEIGHTS_COMPLETE_MARKER).exists(), (
+        "a partial snapshot must not be marked complete"
+    )
+    assert si._weights_present(spec) is False
+
+
+def test_an_older_local_file_never_certifies_a_new_revision(monkeypatch):
+    """An upgrade whose metadata request times out keeps the old local shard.
+
+    A local_dir dry run reports that old file's size when the metadata request
+    fails, so the size check passed and the marker certified stale weights
+    under the new revision. The revision's own tree listing decides instead.
+    """
+    spec = _mk_spec(weights_repo_id="Example/Weights", weights_revision="rev-2")
+    wdir = si.managed_checkout(spec) / spec.weights_subdir
+    wdir.mkdir(parents=True, exist_ok=True)
+    (wdir / "config.yaml").write_bytes(b"model: fake\n")
+    old_shard = b"\0" * (6 * 1024 * 1024)
+    (wdir / "shard-1.safetensors").write_bytes(old_shard)
+    plan = [("config.yaml", 12), ("shard-1.safetensors", 7 * 1024 * 1024)]
+
+    def keep_local_files(_directory: Path) -> None:
+        pass  # the transfer fell back to the files already there
+
+    _fake_hub(monkeypatch, plan, keep_local_files)
+    job = si._new_job(spec.engine_id)
+    si._job_step(job, "fetch_weights")["state"] = "running"
+
+    with pytest.raises(si._StepError, match="interrupted"):
+        si._step_fetch_weights(spec, job)
+    assert not (wdir / si._WEIGHTS_COMPLETE_MARKER).exists()
+
+
+def test_the_revision_file_list_never_reads_local_files(monkeypatch, tmp_path):
+    from services import hf_revisions
+
+    (tmp_path / "shard.bin").write_bytes(b"old")
+    _hub_lists(monkeypatch, [("shard.bin", 9), ("notes.md", 4)])
+    assert hf_revisions.fetch_revision_files(
+        repo_id="Example/Weights", revision="rev-2", local_dir=str(tmp_path),
+        allow_patterns=["*.bin"],
+    ) == [("shard.bin", 9)]
+    _hub_lists(monkeypatch, None)
+    assert hf_revisions.fetch_revision_files(repo_id="Example/Weights") is None
+
+
+def test_a_complete_download_is_marked_complete(monkeypatch):
+    spec = _mk_spec(weights_repo_id="Example/Weights", weights_revision="rev-1")
+    plan = [
+        ("config.yaml", 12),
+        ("shard-1.safetensors", 6 * 1024 * 1024),
+    ]
+
+    def write(directory: Path) -> None:
+        (directory / "config.yaml").write_bytes(b"model: fake\n")
+        (directory / "shard-1.safetensors").write_bytes(b"\0" * (6 * 1024 * 1024))
+
+    _fake_hub(monkeypatch, plan, write)
+    job = si._new_job(spec.engine_id)
+    si._job_step(job, "fetch_weights")["state"] = "running"
+
+    si._step_fetch_weights(spec, job)
+
+    assert si._weights_present(spec) is True
+
+
 @pytest.mark.parametrize("first,second", [
     ("https://hf-mirror.com", None),
     (None, "https://hf-mirror.com"),
@@ -1268,12 +1400,14 @@ def test_verify_probe_runs_in_the_engines_venv_and_compiles(monkeypatch, engine_
     # The venv, and so the checkout, exist by the time verify runs.
     si.managed_checkout(spec).mkdir(parents=True)
     ran = []
+    real_run = subprocess.run
 
     def fake_run(argv, **kwargs):
         ran.append(argv)
         return SimpleNamespace(returncode=0, stderr=b"", stdout=b"")
 
-    monkeypatch.setattr(si.subprocess, "run", fake_run)
+    _mock_subprocess_run(monkeypatch, fake_run)
+    assert subprocess.run is real_run
     si._step_verify(spec, si._new_job(engine_id))
     checkout = si.managed_checkout(spec)
     assert ran[0][0] == str(si._venv_python(checkout / ".venv"))
@@ -1301,11 +1435,16 @@ def test_verify_probe_runs_in_the_engines_venv_and_compiles(monkeypatch, engine_
 )
 def test_installable_engine_ids_follow_the_host(monkeypatch, family, platform, machine, expected):
     import platform as platform_mod
+    from core import device_caps
+
     monkeypatch.setattr(si, "_host_family", lambda: family)
+    monkeypatch.setattr(device_caps, "detect_host_caps", lambda: SimpleNamespace(family=family))
     monkeypatch.setattr(si.sys, "platform", platform)
     monkeypatch.setattr(platform_mod, "machine", lambda: machine)
     # Offered on every host: IndexTTS 2.5, Confucius4, Supertonic-3.
     expected = set(expected) | {"indextts2", "confucius4-tts", "supertonic3"}
+    if family == "cuda":
+        expected.add("moss-soundeffect")
     assert si.installable_engine_ids() == frozenset(expected)
 
 
@@ -1989,7 +2128,7 @@ def test_moss_existing_install_offers_dependency_repair(monkeypatch):
     monkeypatch.setattr(si, 'host_support', lambda _: (True, ''))
     assert si.start_install(spec.engine_id)['status'] == 'started'
     assert len(jobs) == 1
-    monkeypatch.setattr(si.subprocess, 'run', lambda *a, **k: SimpleNamespace(returncode=0, stdout='3.11\n'))
+    _mock_subprocess_run(monkeypatch, lambda *a, **k: SimpleNamespace(returncode=0, stdout='3.11\n'))
     # Execute the repair transaction, including its real source/venv/deps/
     # verification/weights steps. Only external operations are stubbed.
     monkeypatch.setattr(si, '_step_preflight', lambda *_: None)
@@ -2024,7 +2163,7 @@ def test_indextts_repairs_only_incompatible_python(monkeypatch, version):
     calls = []
     monkeypatch.setattr(si, '_locate_uv', lambda: '/fake/uv')
     monkeypatch.setattr(si, '_run_logged', _fake_run_logged(calls))
-    monkeypatch.setattr(si.subprocess, 'run', lambda *a, **k: SimpleNamespace(
+    _mock_subprocess_run(monkeypatch, lambda *a, **k: SimpleNamespace(
         returncode=0, stdout=version + '\n', stderr=''))
     si._step_create_venv(spec, si._new_job(spec.engine_id))
     if version == '3.14':
@@ -2056,7 +2195,7 @@ def test_incompatible_linked_venv_is_not_deleted(monkeypatch, tmp_path):
         (checkout / '.venv').symlink_to(external, target_is_directory=True)
     except OSError:
         pytest.skip('host does not permit directory symlinks')
-    monkeypatch.setattr(si.subprocess, 'run', lambda *a, **k: SimpleNamespace(
+    _mock_subprocess_run(monkeypatch, lambda *a, **k: SimpleNamespace(
         returncode=0, stdout='3.14\n', stderr=''))
     with pytest.raises(si._StepError, match='linked outside'):
         si._step_create_venv(spec, si._new_job(spec.engine_id))
@@ -2077,7 +2216,7 @@ def test_unproven_venv_is_not_destroyed(monkeypatch, failure):
         return SimpleNamespace(returncode=1 if failure == 'exit' else 0,
                                stdout='invalid', stderr='')
 
-    monkeypatch.setattr(si.subprocess, 'run', probe)
+    _mock_subprocess_run(monkeypatch, probe)
     with pytest.raises(si._StepError, match='Could not check') as error:
         si._step_create_venv(spec, si._new_job(spec.engine_id))
     assert str(py) not in str(error.value)
@@ -2087,7 +2226,7 @@ def test_unproven_venv_is_not_destroyed(monkeypatch, failure):
 @pytest.mark.parametrize("version", ["3.10", "3.12"])
 def test_unspecified_compatibility_does_not_rebuild_working_venv(monkeypatch, version):
     spec = _mk_spec(venv_args=("--python", "3.11"))
-    monkeypatch.setattr(si.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=0, stdout=version, stderr=""))
+    _mock_subprocess_run(monkeypatch, lambda *a, **k: SimpleNamespace(returncode=0, stdout=version, stderr=""))
     assert si._existing_venv_compatible(spec, Path("existing-python"))
 
 
@@ -2133,7 +2272,7 @@ def test_moss_decoder_recipe_upgrade_preserves_venv_and_cached_weights(monkeypat
     monkeypatch.setattr(si, '_host_family', lambda: 'cuda')
     commands = []
     monkeypatch.setattr(si, '_run_logged', lambda job, argv, **kw: commands.append(argv) or 0)
-    monkeypatch.setattr(si.subprocess, 'run', lambda *a, **kw: SimpleNamespace(returncode=0))
+    _mock_subprocess_run(monkeypatch, lambda *a, **kw: SimpleNamespace(returncode=0))
 
     assert not si._healthy(spec)
     job = si._new_job(spec.engine_id)
@@ -2221,6 +2360,11 @@ def test_missing_compiler_remediation_per_platform():
     assert "xcode-select --install" in si._missing_compiler_remediation("darwin")
     assert "build-essential" in si._missing_compiler_remediation("linux")
     assert not si._output_shows_missing_compiler(["connection reset by peer"])
+    # #4559: uv wraps the MSVC message across lines.
+    assert si._output_shows_missing_compiler([
+        "error: Microsoft Visual C++ 14.0 or greater is",
+        'required. Get it with "Microsoft C++ Build Tools":',
+    ])
     # An installed compiler that fails to build is a build error, not a
     # missing toolchain.
     assert not si._output_shows_missing_compiler([

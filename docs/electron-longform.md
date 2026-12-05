@@ -6,7 +6,7 @@
 > now lives in `electron/src/shared/`. Existing Tauri installs: see the
 > [migration guide](electron-migration.md).
 
-Stories and Audiobook are available from the sidebar and command search. Each keeps a separate draft. Choose a saved default voice, enter or import text, then render. Stories supports per-line voice overrides; chapter headings and pause markup use the same `storyToSpans` compiler as Tauri. Both pages accept `[pause 500ms]` and `[pause 0.5s]`; samples, placeholders and the Insert pause buttons all show the seconds form, and markup in every locale's placeholder stays literal (`[pause 0.5s]`, `[voice:NAME]`). `[emotion:TEXT]` sets a per-line emotion that resets at each `[voice:]` and chapter (each line in Stories); the Audiobook toolbar's **Emotion** button inserts it, grayed with the reason on engines that ignore emotion (see [expressive-speech.md](expressive-speech.md#per-line-emotion-audiobook-and-stories)). Characters the Audiobook script names but has not cast yet get one calm note (they read in the main voice) instead of a warning per name. Audiobook submits the original script to the existing backend parser.
+Stories and Audiobook are available from the sidebar and command search. Each keeps a separate draft. In a narrow editor, the script actions wrap below the instructions. Choose a saved default voice, enter or import text, then render. Stories supports per-line voice overrides; chapter headings and pause markup use the same `storyToSpans` compiler as Tauri. Both pages accept `[pause 500ms]` and `[pause 0.5s]`; samples, placeholders and the Insert pause buttons all show the seconds form, and markup in every locale's placeholder stays literal (`[pause 0.5s]`, `[voice:NAME]`). `[emotion:TEXT]` sets a per-line emotion that resets at each `[voice:]` and chapter (each line in Stories); the Audiobook toolbar's **Emotion** button inserts it, grayed with the reason on engines that ignore emotion (see [expressive-speech.md](expressive-speech.md#per-line-emotion-audiobook-and-stories)). Characters the Audiobook script names but has not cast yet get one calm note (they read in the main voice) instead of a warning per name. Audiobook submits the original script to the existing backend parser.
 
 Plain-text audiobook imports recognize chapter-title lines with LF, CRLF or CR line endings. Manuscripts with existing Markdown H1 headings retain their explicit structure and original text.
 
@@ -19,7 +19,7 @@ prose becomes one spoken passage. Bracket-bearing text gets a visible `[voice:]`
 reset at the former boundary so inline voice, emotion, prosody and pause scopes
 remain independent. The merged line saves with the draft and named project.
 
-Both editors use the shared longform backend, real chapter progress, assembly status, and an explicit Stop action. Progress moves with every synthesized chunk, not only at chapter boundaries: the backend streams live `progress` events (book-wide fraction, time left, realtime factor and mean chunk time; not stored in job history), and the tracker shows the percentage, elapsed time, time left and the realtime factor (seconds of audio produced per second of rendering). Time left comes from the rolling rate of the most recent freshly synthesized chunks; chapters and lines served from cache move the bar but never the rate, so a resumed render does not look instantly done. If no chunk lands for six typical chunk times (at least two minutes; ten before the first chunk, which can include a model load) the tracker says the render looks stalled and points at Logs → Backend. The elapsed clock survives leaving and reopening the page. Older backends without `progress` events fall back to the chapter-count estimate, which ignores cached chapters. Stop aborts the HTTP stream so the backend stops scheduling chapters. A truncated stream cannot replace the last successful output. Interrupted server manifests can be resumed explicitly without sending the edited manuscript again. Each page lists only its own interrupted renders (stories on Stories, books on Audiobook), one card per project with the newest manifest; a disabled Resume says why (text-to-speech not ready, or another render running), and Dismiss hides that project's cards on this device. Navigation leaves a render running; a renderer restart disconnects it and recovery uses the server manifest inventory.
+Both editors use the shared longform backend, real chapter progress, assembly status, and an explicit Stop action. Progress moves with every synthesized chunk, not only at chapter boundaries: the backend streams live `progress` events (book-wide fraction, time left, realtime factor and mean chunk time; not stored in job history), and the tracker shows the percentage, elapsed time, time left and the realtime factor (seconds of audio produced per second of rendering). Time left comes from the rolling rate of the most recent freshly synthesized chunks; chapters and lines served from cache move the bar but never the rate, so a resumed render does not look instantly done. If no chunk lands for six typical chunk times (at least two minutes; ten before the first chunk, which can include a model load) the tracker says the render looks stalled and points at Logs → Backend. Both that warning and a failed render's error card offer **Save diagnostic bundle**, the same redacted bundle as Settings → About, when the backend runs on this computer (not on the web or a remote backend). The elapsed clock survives leaving and reopening the page. Older backends without `progress` events fall back to the chapter-count estimate, which ignores cached chapters. Stop aborts the HTTP stream so the backend stops scheduling chapters. The **Last completed render** player and download keep the previous audio when a new attempt fails or its stream is truncated. Interrupted server manifests can be resumed explicitly without sending the edited manuscript again. Each page lists only its own interrupted renders (stories on Stories, books on Audiobook), one card per project with the newest manifest; a disabled Resume says why (text-to-speech not ready, or another render running), and Dismiss hides that project's cards on this device. Navigation leaves a render running; a renderer restart disconnects it and recovery uses the server manifest inventory.
 
 Generation is separate from playback and export. Vidstack provides the player, with a seek bar instead of decoding a full waveform for long audio; Play becomes available after the native media provider reports that it is ready. The existing backend produces MP3 and M4B, and the native export dialog saves a local copy. A completed render also offers a cue sheet through that dialog: a `.txt` file with one `HH:MM:SS<TAB>Title` line per rendered chapter. This is useful for show notes, podcast services, and players that ignore embedded chapters—M4B embeds them, while MP3 cannot. The timestamps sum the same whole-millisecond chapter durations used for the M4B metadata, so their whole-second, unbounded-hour values match the embedded starts. Failed chapters add neither a line nor elapsed time.
 
@@ -104,6 +104,39 @@ EPUB decompression limits include required metadata as well as navigation and ch
 ### Long-script layout
 
 A long script grows the editor inside the page's own scroll container, so it never draws over what sits below it. Generate or Stop, the chapter tracker and the render status share one footer pinned to the setup pane. With the pane collapsed, the same panel sticks to the bottom of the editor instead. When Generate is unavailable, the panel gives the single reason: an import is running, the engine is not ready, there are no spoken lines or no script, a line has no voice and no default voice is set, or a pronunciation word is listed twice.
+
+### Editing-suite layout
+
+Stories lays out like an editing suite. The setup pane sits on the left, the
+script in the middle, and the selected line's inspector on the right whenever
+the editor has room, with the timeline docked along the bottom. With a measured
+render, **Previous line** and **Next line** in the timeline header (or ↑ and ↓
+outside a text field) move the playhead between line starts; at a line's start,
+↑ goes back one more line. Undo and redo in the Script header (Ctrl+Z and
+Ctrl+Shift+Z or Ctrl+Y, ⌘ on macOS) step through edits to the lines and cast;
+typing in one line counts as one step, and inside a text field the keys keep
+the field's own undo. Opening another story starts a fresh history.
+
+Editing tools follow Final Cut's keys outside text fields. **M** marks the
+current line for review (the line under the playhead of a measured render, else
+the selected line); marked lines show a flag in the script and on their clip,
+and Shift+↑/↓ jump between them. Merging lines keeps a review mark if either
+input line was marked. Marks save with the draft and the project and are never
+sent to the render. **Ctrl/⌘+B** splits a line in two: at the text
+cursor inside a line, or at the playhead on the timeline, as far through the
+line's words as the playhead is through its clip. A split falls between words,
+and only before the line's first inline tag, because each line starts with its
+markup reset. The new line keeps the speaker, voice and speed. **I** and **O**
+set in and out points on a measured render; play starts at the in point from
+outside the range and stops at the out point, and **Alt+X** clears both. A new
+render clears the range. Clip edges come from the generated speech, so there is
+no trim; change a line's speed or add a `[pause]` instead.
+
+The **?** keyboard cheatsheet lists these keys under Stories timeline. Each
+line's gutter shows its render state: an amber dot when it sounds different
+from the last render, a red dot when it was in a chapter that failed in that render, so it
+has no audio. Generate renders both; unchanged lines come from the cache. The
+timeline dock stays open or collapsed as you left it.
 
 ### Clear a script
 
