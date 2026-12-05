@@ -2,7 +2,7 @@
 
 This fork supplies the VoiceStudio backend for [Dub Anything](https://github.com/swax/dub-anything).
 
-Changes beyond [upstream VoiceStudio at `47c00be2`](https://github.com/debpalash/VoiceStudio/commit/47c00be256291159697392ec85ef46012f3c4470).
+Changes beyond [upstream VoiceStudio at `550987f1`](https://github.com/debpalash/VoiceStudio/commit/550987f1a9a46a025d006a9c7d6664fd941d04a2).
 
 - **Per-line direction** lets a dub segment carry its own voice reference
   (audio and transcript), an emotion reference and strength for engines that
@@ -11,16 +11,15 @@ Changes beyond [upstream VoiceStudio at `47c00be2`](https://github.com/debpalash
   had when a take does not fit.
 - **Audio effects** add echo, public-address and telephone presets, with
   reverb damping and tails that ring out after the speech ends.
-- **Job forking** lets administrators fork a prepared job over hard-linked
-  media, to render another voice without uploading or separating it again.
 - **Legacy Windows AMD support** adapts the backend and IndexTTS sidecar
   for Torch `2.9.1+rocm7.13.x`.
 
 Changes that started here and are now upstream: source-language hints
 ([#3869](https://github.com/debpalash/VoiceStudio/pull/3869)), IndexTTS seed forwarding ([#3870](https://github.com/debpalash/VoiceStudio/pull/3870)), Windows test portability
 ([#4197](https://github.com/debpalash/VoiceStudio/pull/4197)), watermarking off the event loop ([#4198](https://github.com/debpalash/VoiceStudio/pull/4198)), the tokenizer
-licence check against the installed revision ([#4498](https://github.com/debpalash/VoiceStudio/pull/4498)) and externally
-separated stems ([#4499](https://github.com/debpalash/VoiceStudio/pull/4499)).
+licence check against the installed revision ([#4498](https://github.com/debpalash/VoiceStudio/pull/4498)), externally
+separated stems ([#4499](https://github.com/debpalash/VoiceStudio/pull/4499)) and job forking over shared media
+([#4538](https://github.com/debpalash/VoiceStudio/pull/4538)).
 
 [Dub Anything setup](https://github.com/swax/dub-anything/blob/main/docs/setup.md)
 
